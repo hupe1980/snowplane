@@ -1,8 +1,14 @@
 # Live Snowflake tests
 
-These tests use a real Snowflake account. They can create and remove objects, change privileges and consume credits. Reserve an isolated sandbox and a dedicated role. For local Kubernetes tests with fake Snowflake services, use `just test-integration`.
+`just test-integration` uses fake Snowflake services. The following commands connect to a real account.
 
-## Before connecting
+## Read metadata locally
+
+Run `just test-live-read` with `SNOWFLAKE_INTEGRATION=true`, `SNOWFLAKE_ACCOUNT` in `ORG-ACCOUNT` form, `SNOWFLAKE_USER` and `SNOWFLAKE_ROLE`. Supply `SNOWFLAKE_PASSWORD`, a role-restricted `SNOWFLAKE_PAT` or a PEM `SNOWFLAKE_PRIVATE_KEY` through the environment. The test verifies session identity and reads the active role. Set `SNOWFLAKE_DATABASE` or `SNOWFLAKE_WAREHOUSE` to check an existing object's metadata and parameters too. Use exact names. No Kubernetes cluster or object changes are required.
+
+## Prepare a warehouse lifecycle test
+
+The end-to-end suite can create and remove objects, change privileges and consume credits. Reserve an isolated sandbox and a dedicated role.
 
 Use the Go version in `go.mod`, Docker with enough resources for k3s, Helm, kubectl and just. Check the user’s effective privileges, inherited roles and secondary roles with the sandbox administrator. Grant only the operations needed for the selected tests. A role name alone cannot establish the scope of its privileges.
 

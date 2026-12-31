@@ -3,10 +3,13 @@ package snowflake
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 	"sync/atomic"
+
+	"github.com/snowflakedb/gosnowflake/v2"
 )
 
 // SessionIdentity is measured on the physical connection. The configured
@@ -19,6 +22,7 @@ type sessionConnector struct {
 }
 
 const identityQuery = "SELECT CURRENT_ACCOUNT(), CURRENT_REGION(), CURRENT_ROLE(), CURRENT_USER()"
+const errCodeRoleRestricted = 3107
 
 var errUnverifiedSession = errors.New("unable to verify Snowflake session identity and role")
 
@@ -46,12 +50,23 @@ func inspectSession(ctx context.Context, conn driver.Conn) (identity SessionIden
 	if !ok {
 		return SessionIdentity{}, errUnverifiedSession
 	}
-	for _, q := range []string{"USE SECONDARY ROLES NONE", "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = FALSE"} {
-		if _, err := session.ExecContext(ctx, q, nil); err != nil {
+	query := identityQuery
+	var fields [5]driver.Value
+	values := fields[:4]
+	if _, err := session.ExecContext(ctx, "USE SECONDARY ROLES NONE", nil); err != nil {
+		// Role-restricted tokens can forbid USE. Require evidence on this
+		// connection that no secondary roles are requested or active.
+		var sfErr *gosnowflake.SnowflakeError
+		if !errors.As(err, &sfErr) || sfErr.Number != errCodeRoleRestricted || sfErr.SQLState != "42501" {
 			return SessionIdentity{}, errUnverifiedSession
 		}
+		query += ", CURRENT_SECONDARY_ROLES()"
+		values = fields[:]
 	}
-	rows, err := session.QueryContext(ctx, identityQuery, nil)
+	if _, err := session.ExecContext(ctx, "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = FALSE", nil); err != nil {
+		return SessionIdentity{}, errUnverifiedSession
+	}
+	rows, err := session.QueryContext(ctx, query, nil)
 	if err != nil {
 		return SessionIdentity{}, errUnverifiedSession
 	}
@@ -60,8 +75,10 @@ func inspectSession(ctx context.Context, conn driver.Conn) (identity SessionIden
 			failure = errUnverifiedSession
 		}
 	}()
-	var values [4]driver.Value
-	if len(rows.Columns()) != len(values) || rows.Next(values[:]) != nil {
+	if len(rows.Columns()) != len(values) || rows.Next(values) != nil {
+		return SessionIdentity{}, errUnverifiedSession
+	}
+	if len(values) == 5 && !secondaryRolesDisabled(values[4]) {
 		return SessionIdentity{}, errUnverifiedSession
 	}
 	var id SessionIdentity
@@ -76,10 +93,18 @@ func inspectSession(ctx context.Context, conn driver.Conn) (identity SessionIden
 			return SessionIdentity{}, errUnverifiedSession
 		}
 	}
-	if !errors.Is(rows.Next(values[:]), io.EOF) {
+	if !errors.Is(rows.Next(values), io.EOF) {
 		return SessionIdentity{}, errUnverifiedSession
 	}
 	return id, nil
+}
+
+func secondaryRolesDisabled(value driver.Value) bool {
+	raw, ok := value.(string)
+	var secondary struct{ Roles, Value *string }
+	return ok && json.Unmarshal([]byte(raw), &secondary) == nil &&
+		secondary.Roles != nil && *secondary.Roles == "" &&
+		secondary.Value != nil && (*secondary.Value == "" || *secondary.Value == "NONE")
 }
 
 // SessionIdentity waits for initial connection setup once per pool. Every

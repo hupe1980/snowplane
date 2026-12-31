@@ -20,7 +20,9 @@ just build
 
 `just security` runs a pinned [govulncheck](https://go.dev/doc/security/vuln/) with the active Go toolchain. It needs access to the Go vulnerability database and the scanner module on first use. A separate global scanner installation is unnecessary.
 
-Run `just test-integration` with `setup-envtest` and `jq` on your PATH. The suite uses a local Kubernetes 1.35 API server, etcd and fake Snowflake services. Set `KUBEBUILDER_ASSETS` to reuse an existing installation. [End-to-end tests](https://github.com/hupe1980/snowplane/tree/main/test/e2e) use a real account and can incur charges.
+Run `just test-integration` with `setup-envtest` and `jq` on your PATH. The suite uses a local Kubernetes 1.35 API server, etcd and fake Snowflake services. Set `KUBEBUILDER_ASSETS` to reuse an existing installation.
+
+For a real account, [configure the local credentials](https://github.com/hupe1980/snowplane/tree/main/test/e2e) and run `just test-live-read` to verify identity and read metadata. The separate `just test-e2e` suite changes Snowflake objects and can incur charges.
 
 ## Generated files
 

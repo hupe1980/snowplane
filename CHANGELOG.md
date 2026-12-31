@@ -2,7 +2,7 @@
 
 ## [v0.1.0](https://github.com/hupe1980/snowplane/compare/v0.0.13...v0.1.0) · 2026-12-31
 
-Prerelease. Follow the [upgrade guide](site/content/upgrade.md) before applying CRDs. The release includes a digest-pinned Helm chart, manifests, checksums and a per-operation support report. Live Snowflake operations remain unverified.
+Prerelease. Follow the [upgrade guide](site/content/upgrade.md) before applying CRDs. The release includes a digest-pinned Helm chart, manifests, checksums and a per-operation support report. The report does not certify live Snowflake lifecycles.
 
 ### Breaking changes
 
@@ -26,6 +26,7 @@ Prerelease. Follow the [upgrade guide](site/content/upgrade.md) before applying 
 
 ### Fixed
 
+- Role-restricted Snowflake tokens can connect when the session confirms secondary roles are disabled. Use `just test-live-read` to verify a local connection.
 - Ownership reservations prevent competing claims. Uncertain writes stop for review. Remote cleanup requires a fresh observation.
 - Credential changes wake dependents. Parent updates reach the correct shard. Watch events resume work after finalizer changes.
 - Dynamic table query edits, transient storage detection, quoted warehouse monitor names and SQL containing quoted semicolons reconcile correctly.

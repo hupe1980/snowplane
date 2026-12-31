@@ -59,6 +59,6 @@ just test-integration
 just site-check
 ```
 
-Integration tests use a local Kubernetes API server and fake Snowflake services. [End-to-end tests](test/e2e/README.md) can change a real account and incur charges.
+Integration tests use a local Kubernetes API server and fake Snowflake services. For a real account, [run a read-only check](test/e2e/README.md#read-metadata-locally) with `just test-live-read`. The separate end-to-end suite can change objects and incur charges.
 
 [Contributing](site/content/contributing.md) · [Adding a resource](site/content/adding-a-resource.md) · [Apache 2.0 license](LICENSE)

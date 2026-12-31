@@ -21,6 +21,10 @@ test-short:
 test-integration:
     KUBEBUILDER_ASSETS="${KUBEBUILDER_ASSETS:-$(setup-envtest use -p path 1.35.x)}" go test -tags integration -v -timeout 600s -count=1 ./test/integration/ ./cmd/dbtrelease
 
+# Verify the local Snowflake connection and read metadata without changing objects
+test-live-read:
+    go test -tags live -count=1 -v -timeout 90s ./test/live
+
 # Run live Snowflake tests in an approved sandbox with a disposable k3s cluster
 test-e2e:
     go test -tags e2e -v -timeout 20m -count=1 ./test/e2e/
