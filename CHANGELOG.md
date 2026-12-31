@@ -27,6 +27,7 @@ Prerelease. Follow the [upgrade guide](site/content/upgrade.md) before applying 
 ### Fixed
 
 - Role-restricted Snowflake tokens can connect when the session confirms secondary roles are disabled. Use `just test-live-read` to verify a local connection.
+- New warehouses default to `STANDARD` so size and auto-suspend apply even on accounts that default to adaptive compute.
 - Ownership reservations prevent competing claims. Uncertain writes stop for review. Remote cleanup requires a fresh observation.
 - Credential changes wake dependents. Parent updates reach the correct shard. Watch events resume work after finalizer changes.
 - Dynamic table query edits, transient storage detection, quoted warehouse monitor names and SQL containing quoted semicolons reconcile correctly.

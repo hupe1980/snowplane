@@ -100,8 +100,7 @@ type WarehouseSpec struct {
 	// +kubebuilder:validation:MaxLength=255
 	Name string `json:"name"`
 
-	// WarehouseType specifies the warehouse type (STANDARD or SNOWPARK-OPTIMIZED).
-	// Mutable — Snowflake supports changing warehouse type on a running warehouse.
+	// WarehouseType sets the compute type. Snowplane defaults to STANDARD only when creating a warehouse.
 	// +kubebuilder:validation:Enum=STANDARD;SNOWPARK-OPTIMIZED
 	WarehouseType *WarehouseType `json:"warehouseType,omitempty" snowflake:"WAREHOUSE_TYPE"`
 

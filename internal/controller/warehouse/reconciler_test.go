@@ -200,6 +200,8 @@ func TestReconcile_CreateWarehouse(t *testing.T) {
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
 
 	assert.Equal(t, "ETL_WH", capturedOpts.Name.Name())
+	require.NotNil(t, capturedOpts.WarehouseType)
+	assert.Equal(t, "STANDARD", *capturedOpts.WarehouseType)
 
 	got := &snowplanev1alpha1.Warehouse{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mywh", Namespace: "default"}, got))
@@ -209,6 +211,24 @@ func TestReconcile_CreateWarehouse(t *testing.T) {
 	assert.Equal(t, snowplanev1alpha1.WarehouseStateStarted, got.Status.State)
 	assert.NotEmpty(t, got.Status.FullyQualifiedName)
 	assert.Equal(t, int64(1), got.Status.ObservedGeneration)
+}
+
+func TestWarehouseTypeDefaultOnlyOnCreate(t *testing.T) {
+	t.Parallel()
+
+	wh := newTestWH("mywh", "default")
+	id := snowflake.NewAccountObjectIdentifier(wh.Spec.Name)
+	assert.Nil(t, buildAlterOptions(wh, id, successfulObservation()).WarehouseType)
+	enabled := true
+	wh.SetCreateOrAlter(&enabled)
+	assert.Nil(t, buildCreateOptions(wh, id).WarehouseType)
+
+	wh.SetCreateOrAlter(nil)
+	typ := snowplanev1alpha1.WarehouseTypeSnowparkOptimized
+	wh.Spec.WarehouseType = &typ
+	opts := buildCreateOptions(wh, id)
+	require.NotNil(t, opts.WarehouseType)
+	assert.Equal(t, "SNOWPARK-OPTIMIZED", *opts.WarehouseType)
 }
 
 func TestReconcile_CreateWithAllOptions(t *testing.T) {

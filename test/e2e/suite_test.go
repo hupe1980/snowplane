@@ -840,11 +840,12 @@ func newWarehouseCR(name, sfName, comment string) *unstructured.Unstructured {
 				"namespace": testNamespace,
 			},
 			"spec": map[string]interface{}{
-				"name":          sfName,
-				"warehouseSize": "XSMALL",
-				"autoSuspend":   int64(60),
-				"autoResume":    true,
-				"comment":       comment,
+				"name":               sfName,
+				"warehouseSize":      "XSMALL",
+				"initiallySuspended": true,
+				"autoSuspend":        int64(60),
+				"autoResume":         true,
+				"comment":            comment,
 				"providerRef": map[string]interface{}{
 					"name": providerName,
 				},

@@ -185,6 +185,10 @@ func buildCreateOptions(wh *snowplanev1alpha1.Warehouse, id snowflake.AccountObj
 	if wh.Spec.WarehouseType != nil {
 		s := string(*wh.Spec.WarehouseType)
 		opts.WarehouseType = &s
+	} else if !wh.GetManagementPolicies().IsCreateOrAlter() {
+		// An account default of ADAPTIVE ignores size and auto-suspend.
+		s := string(snowplanev1alpha1.WarehouseTypeStandard)
+		opts.WarehouseType = &s
 	}
 
 	if wh.Spec.WarehouseSize != nil {

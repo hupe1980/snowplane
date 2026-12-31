@@ -255,9 +255,8 @@ spec:
                 - 6XLARGE
                 type: string
               warehouseType:
-                description: |-
-                  WarehouseType specifies the warehouse type (STANDARD or SNOWPARK-OPTIMIZED).
-                  Mutable — Snowflake supports changing warehouse type on a running warehouse.
+                description: WarehouseType sets the compute type. Snowplane defaults
+                  to STANDARD only when creating a warehouse.
                 enum:
                 - STANDARD
                 - SNOWPARK-OPTIMIZED
