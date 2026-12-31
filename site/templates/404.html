@@ -1,0 +1,4 @@
+{% extends "base.html" %}
+{% block title %}Page not found | Snowplane{% endblock title %}
+{% block indexing %}<meta name="robots" content="noindex">{% endblock indexing %}
+{% block main %}<nav id="sidebar" class="mobile-links" aria-label="Mobile">{% include "links.html" %}</nav><main id="main" class="wrap benefits"><div class="eyebrow">404</div><h1>Page not found</h1><a class="text-link" href="{{ get_url(path='@/guides.md') | safe }}">Browse documentation {% include "arrow.html" %}</a></main>{% endblock main %}

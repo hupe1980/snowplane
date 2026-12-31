@@ -18,7 +18,7 @@ func TestBuildCreateWarehouseSQL_Minimal(t *testing.T) {
 		Name: NewAccountObjectIdentifier("MY_WH"),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, `CREATE WAREHOUSE IF NOT EXISTS "MY_WH"`, sql)
+	assert.Equal(t, `CREATE WAREHOUSE "MY_WH"`, sql)
 }
 
 func TestBuildCreateWarehouseSQL_AllOptions(t *testing.T) {
@@ -50,7 +50,7 @@ func TestBuildCreateWarehouseSQL_AllOptions(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	expected := `CREATE WAREHOUSE IF NOT EXISTS "ANALYTICS_WH"` +
+	expected := `CREATE WAREHOUSE "ANALYTICS_WH"` +
 		` WAREHOUSE_TYPE = STANDARD` +
 		` WAREHOUSE_SIZE = LARGE` +
 		` MIN_CLUSTER_COUNT = 1` +
@@ -59,7 +59,7 @@ func TestBuildCreateWarehouseSQL_AllOptions(t *testing.T) {
 		` AUTO_SUSPEND = 300` +
 		` AUTO_RESUME = TRUE` +
 		` INITIALLY_SUSPENDED = TRUE` +
-		` RESOURCE_MONITOR = 'my_monitor'` +
+		` RESOURCE_MONITOR = "my_monitor"` +
 		` COMMENT = 'analytics warehouse'` +
 		` ENABLE_QUERY_ACCELERATION = TRUE` +
 		` QUERY_ACCELERATION_MAX_SCALE_FACTOR = 8` +
@@ -210,7 +210,7 @@ func TestBuildAlterWarehouseStatements_AllSetOptions(t *testing.T) {
 		` SCALING_POLICY = STANDARD` +
 		` AUTO_SUSPEND = 120` +
 		` AUTO_RESUME = FALSE` +
-		` RESOURCE_MONITOR = 'rm1'` +
+		` RESOURCE_MONITOR = "rm1"` +
 		` COMMENT = 'test'` +
 		` ENABLE_QUERY_ACCELERATION = TRUE` +
 		` QUERY_ACCELERATION_MAX_SCALE_FACTOR = 10` +
@@ -376,4 +376,21 @@ func TestSqlString(t *testing.T) {
 	assert.Equal(t, "hello", sqlString("hello"))
 	assert.Equal(t, "bytes", sqlString([]byte("bytes")))
 	assert.Equal(t, "42", sqlString(42))
+}
+
+func TestWarehouseMonitorIdentifier(t *testing.T) {
+	id := NewAccountObjectIdentifier("REPORTS")
+	monitor := `Team "Budget"`
+	create, err := buildCreateWarehouseSQL(CreateWarehouseOptions{Name: id, ResourceMonitor: &monitor})
+	require.NoError(t, err)
+	require.Equal(t, `CREATE WAREHOUSE "REPORTS" RESOURCE_MONITOR = "Team ""Budget"""`, create)
+	alter, err := buildAlterWarehouseStatements(AlterWarehouseOptions{Name: id, ResourceMonitor: &monitor})
+	require.NoError(t, err)
+	require.Equal(t, []string{`ALTER WAREHOUSE "REPORTS" SET RESOURCE_MONITOR = "Team ""Budget"""`}, alter)
+	for _, bad := range []string{"", "nul\x00name"} {
+		_, err = buildCreateWarehouseSQL(CreateWarehouseOptions{Name: id, ResourceMonitor: &bad})
+		require.Error(t, err)
+		_, err = buildAlterWarehouseStatements(AlterWarehouseOptions{Name: id, ResourceMonitor: &bad})
+		require.Error(t, err)
+	}
 }

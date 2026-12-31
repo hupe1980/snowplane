@@ -23,7 +23,7 @@ func TestBuildCreateSCIMIntegrationSQL(t *testing.T) {
 		}
 		got, err := buildCreateSCIMIntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SECURITY INTEGRATION IF NOT EXISTS "MY_SCIM_INT"`)
+		assert.Contains(t, got, `CREATE SECURITY INTEGRATION "MY_SCIM_INT"`)
 		assert.Contains(t, got, "TYPE = SCIM")
 		assert.Contains(t, got, "SCIM_CLIENT = 'OKTA'")
 		assert.Contains(t, got, "RUN_AS_ROLE = 'OKTA_PROVISIONER'")

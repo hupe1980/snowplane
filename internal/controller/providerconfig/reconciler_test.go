@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +25,7 @@ import (
 	"github.com/hupe1980/snowplane/internal/circuitbreaker"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
+	"github.com/hupe1980/snowplane/internal/metrics"
 	"github.com/hupe1980/snowplane/internal/provider"
 	"github.com/hupe1980/snowplane/internal/ratelimit"
 	"github.com/hupe1980/snowplane/internal/testutil"
@@ -116,7 +118,7 @@ func newTestReconcilerWithRoles(pingFn PingFunc, allowedRoles map[string]bool, o
 	}
 
 	c := cb.Build()
-	factory := testutil.NewTestClientFactory()
+	factory := testutil.NewTestClientFactory().WithAllowedRoles(allowedRoles)
 	recorder := record.NewFakeRecorder(100)
 
 	r := &Reconciler{
@@ -126,7 +128,6 @@ func newTestReconcilerWithRoles(pingFn PingFunc, allowedRoles map[string]bool, o
 		rateLimiter:    ratelimit.New(ratelimit.DefaultOptions()),
 		circuitBreaker: circuitbreaker.New(circuitbreaker.DefaultOptions()),
 		pingFn:         pingFn,
-		allowedRoles:   allowedRoles,
 	}
 
 	return r, factory, recorder
@@ -200,7 +201,8 @@ func TestReconcile_SecretNotFound_EvictsStaleClient(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify client is cached.
-	assert.False(t, factory.HasStaleHash("evict-pc", provider.ComputeHash(mustBuildConfig(t, pc, secret))),
+	assert.True(t, factory.HasStaleHash("default/evict-pc", "different"))
+	assert.False(t, factory.HasStaleHash("default/evict-pc", provider.ComputeHash(mustBuildConfig(t, pc, secret), "", nil)),
 		"client should be cached after successful reconciliation")
 
 	// Delete the secret to simulate credential removal.
@@ -213,7 +215,7 @@ func TestReconcile_SecretNotFound_EvictsStaleClient(t *testing.T) {
 	require.Error(t, err)
 
 	// The factory should no longer have any entry for this provider.
-	assert.False(t, factory.HasStaleHash("evict-pc", "any-hash"),
+	assert.False(t, factory.HasStaleHash("default/evict-pc", "any-hash"),
 		"factory should have evicted the client when secret was not found")
 }
 
@@ -303,7 +305,7 @@ func TestReconcile_PingFailed(t *testing.T) {
 	assert.Contains(t, readyCond.Message, "connection refused")
 
 	// L-12: Verify the stale client was evicted from the factory.
-	assert.False(t, factory.HasStaleHash("my-pc", "any-hash"),
+	assert.False(t, factory.HasStaleHash("default/my-pc", "any-hash"),
 		"factory should have evicted the client on PingFailed")
 }
 
@@ -472,8 +474,8 @@ func TestComputeHash_Deterministic(t *testing.T) {
 		User:     "user",
 		Password: []byte("pass"),
 	}
-	h1 := provider.ComputeHash(cfg)
-	h2 := provider.ComputeHash(cfg)
+	h1 := provider.ComputeHash(cfg, "", nil)
+	h2 := provider.ComputeHash(cfg, "", nil)
 	assert.Equal(t, h1, h2)
 	assert.Len(t, h1, 64) // SHA-256 hex
 }
@@ -482,7 +484,7 @@ func TestComputeHash_DifferentConfigs(t *testing.T) {
 	t.Parallel()
 	cfg1 := snowflake.Config{Account: "acct1"}
 	cfg2 := snowflake.Config{Account: "acct2"}
-	assert.NotEqual(t, provider.ComputeHash(cfg1), provider.ComputeHash(cfg2))
+	assert.NotEqual(t, provider.ComputeHash(cfg1, "", nil), provider.ComputeHash(cfg2, "", nil))
 }
 
 func TestConditionHelpers(t *testing.T) {
@@ -640,7 +642,7 @@ func TestReconcile_DeleteBlockedWhenInUse(t *testing.T) {
 	}
 
 	pingFn := func(_ context.Context, _ clientfactory.SnowflakeClient) error { return nil }
-	r, factory, recorder := newTestReconciler(pingFn, pc, db)
+	r, factory, recorder := newTestReconciler(pingFn, pc, db, newTestSecret())
 	defer factory.Close()
 
 	result, err := r.Reconcile(context.Background(), reconcileReq("my-pc"))
@@ -783,6 +785,7 @@ func TestReconcile_SecretRotation_EmitsEvent(t *testing.T) {
 
 	pc := newTestPC("rotation-pc")
 	secret := newTestSecret()
+	secret.UID = "rotating"
 
 	pingFn := func(_ context.Context, _ clientfactory.SnowflakeClient) error {
 		return nil
@@ -816,6 +819,10 @@ func TestReconcile_SecretRotation_EmitsEvent(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.RequeueAfter > 0)
 
+	var current snowplanev1alpha1.ProviderConfig
+	require.NoError(t, r.client.Get(t.Context(), types.NamespacedName{Name: pc.Name, Namespace: pc.Namespace}, &current))
+	require.Len(t, current.Status.CredentialVersion, 64)
+	require.NotContains(t, current.Status.CredentialVersion, "rotating")
 	// Verify rotation event was emitted.
 	events := collectEvents(recorder)
 	hasRotationEvent := false
@@ -956,73 +963,6 @@ func TestProviderRefExtractor_WrongType(t *testing.T) {
 	assert.Nil(t, got)
 }
 
-func TestListLen_AllTypes(t *testing.T) {
-	t.Parallel()
-
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.DatabaseList{Items: []snowplanev1alpha1.Database{{}}}))
-	assert.Equal(t, 0, listLen(&snowplanev1alpha1.DatabaseList{}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.SchemaList{Items: []snowplanev1alpha1.Schema{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.WarehouseList{Items: []snowplanev1alpha1.Warehouse{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.UserList{Items: []snowplanev1alpha1.User{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.AccountRoleList{Items: []snowplanev1alpha1.AccountRole{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.DatabaseRoleList{Items: []snowplanev1alpha1.DatabaseRole{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.TableList{Items: []snowplanev1alpha1.Table{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.ViewList{Items: []snowplanev1alpha1.View{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.InternalStageList{Items: []snowplanev1alpha1.InternalStage{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.ExternalStageList{Items: []snowplanev1alpha1.ExternalStage{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.GrantPrivilegesToAccountRoleList{Items: []snowplanev1alpha1.GrantPrivilegesToAccountRole{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.GrantPrivilegesToDatabaseRoleList{Items: []snowplanev1alpha1.GrantPrivilegesToDatabaseRole{{}}}))
-	assert.Equal(t, 1, listLen(&snowplanev1alpha1.GrantPrivilegesToShareList{Items: []snowplanev1alpha1.GrantPrivilegesToShare{{}}}))
-}
-
-// --------------------------------------------------------------------------
-// Tests: IsRoleAllowed
-// --------------------------------------------------------------------------
-
-func TestIsRoleAllowed_NilAllowlist_AllRolesPermitted(t *testing.T) {
-	t.Parallel()
-
-	r := &Reconciler{allowedRoles: nil}
-	assert.True(t, r.IsRoleAllowed("ACCOUNTADMIN"))
-	assert.True(t, r.IsRoleAllowed("SYSADMIN"))
-	assert.True(t, r.IsRoleAllowed("anything"))
-}
-
-func TestIsRoleAllowed_EmptyAllowlist_AllRolesPermitted(t *testing.T) {
-	t.Parallel()
-
-	r := &Reconciler{allowedRoles: map[string]bool{}}
-	assert.True(t, r.IsRoleAllowed("ACCOUNTADMIN"))
-	assert.True(t, r.IsRoleAllowed("SYSADMIN"))
-}
-
-func TestIsRoleAllowed_AllowlistEnforced(t *testing.T) {
-	t.Parallel()
-
-	r := &Reconciler{allowedRoles: map[string]bool{
-		"SYSADMIN":      true,
-		"DATA_ENGINEER": true,
-	}}
-
-	assert.True(t, r.IsRoleAllowed("SYSADMIN"))
-	assert.True(t, r.IsRoleAllowed("DATA_ENGINEER"))
-	assert.False(t, r.IsRoleAllowed("ACCOUNTADMIN"))
-	assert.False(t, r.IsRoleAllowed("SECURITYADMIN"))
-}
-
-func TestIsRoleAllowed_CaseInsensitive(t *testing.T) {
-	t.Parallel()
-
-	r := &Reconciler{allowedRoles: map[string]bool{
-		"SYSADMIN": true,
-	}}
-
-	assert.True(t, r.IsRoleAllowed("SYSADMIN"))
-	assert.True(t, r.IsRoleAllowed("sysadmin"))
-	assert.True(t, r.IsRoleAllowed("SysAdmin"))
-	assert.True(t, r.IsRoleAllowed("Sysadmin"))
-}
-
 // --------------------------------------------------------------------------
 // Tests: Reconcile with role allowlist
 // --------------------------------------------------------------------------
@@ -1112,29 +1052,18 @@ func TestReconcile_RoleAllowed_Succeeds(t *testing.T) {
 	assert.True(t, conditions.IsTrue(got, snowplanev1alpha1.TypeSynced))
 }
 
-func TestReconcile_EmptyRole_SkipsAllowlistCheck(t *testing.T) {
+func TestReconcile_EmptyRole_BlockedWhenRestricted(t *testing.T) {
 	t.Parallel()
-
 	pc := newTestPC("my-pc")
-	pc.Spec.Role = "" // empty → user's default role, should skip allowlist check
-
-	pingFn := func(_ context.Context, _ clientfactory.SnowflakeClient) error {
-		return nil
-	}
-
-	// Even with an allowlist configured, empty role should not be blocked.
-	allowedRoles := map[string]bool{"SYSADMIN": true}
-	r, factory, _ := newTestReconcilerWithRoles(pingFn, allowedRoles, pc, newTestSecret())
+	pc.Spec.Role = ""
+	r, factory, _ := newTestReconcilerWithRoles(nil, map[string]bool{"SYSADMIN": true}, pc, newTestSecret())
 	defer factory.Close()
-
-	result, err := r.Reconcile(context.Background(), reconcileReq("my-pc"))
+	_, err := r.Reconcile(t.Context(), reconcileReq("my-pc"))
 	require.NoError(t, err)
-	assert.Equal(t, requeueInterval, result.RequeueAfter)
-
 	got := &snowplanev1alpha1.ProviderConfig{}
-	require.NoError(t, r.client.Get(context.Background(), types.NamespacedName{Name: "my-pc", Namespace: "default"}, got))
-
-	assert.True(t, conditions.IsTrue(got, snowplanev1alpha1.TypeReady))
+	require.NoError(t, r.client.Get(t.Context(), reconcileReq("my-pc").NamespacedName, got))
+	assert.False(t, conditions.IsTrue(got, snowplanev1alpha1.TypeReady))
+	require.Equal(t, snowplanev1alpha1.ReasonRoleNotAllowed, conditions.Get(got, snowplanev1alpha1.TypeReady).Reason)
 }
 
 func TestReconcile_NilAllowlist_AllRolesPass(t *testing.T) {
@@ -1202,4 +1131,107 @@ func TestWithSnowflakeOpTimeout(t *testing.T) {
 	// Zero should fall back to default.
 	r.WithSnowflakeOpTimeout(0)
 	assert.Equal(t, defaultSnowflakeOpTimeout, r.getSnowflakeOpTimeout())
+}
+
+func TestTerminatingProviderAllowsOnlyVerifiedCleanup(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pc := newTestPC("terminating")
+	pc.Finalizers = []string{finalizerName}
+	now := metav1.Now()
+	pc.DeletionTimestamp = &now
+	ref := snowplanev1alpha1.ProviderReference{Name: pc.Name}
+	db := &snowplanev1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "dep", Namespace: pc.Namespace}}
+	db.Spec.ProviderRef = ref
+	pingErr := fmt.Errorf("offline")
+	r, factory, _ := newTestReconciler(func(context.Context, clientfactory.SnowflakeClient) error {
+		return pingErr
+	}, pc, db, newTestSecret())
+	defer factory.Close()
+	resolve := func(obj *snowplanev1alpha1.Database) error {
+		_, err := provider.ResolveClient(ctx, r.client, factory, obj, ref, pc.Namespace, nil, nil, "database")
+		return err
+	}
+	cleanup := db.DeepCopy()
+	cleanup.DeletionTimestamp = &now
+	_, err := r.Reconcile(ctx, reconcileReq(pc.Name))
+	require.ErrorIs(t, err, pingErr)
+	require.ErrorIs(t, resolve(cleanup), provider.ErrProviderConfigNotReady)
+	pingErr = nil
+	result, err := r.Reconcile(ctx, reconcileReq(pc.Name))
+	require.NoError(t, err)
+	require.NotZero(t, result.RequeueAfter)
+	require.ErrorIs(t, resolve(db), provider.ErrProviderConfigNotReady, "no new work while deleting")
+	require.NoError(t, resolve(cleanup), "must retain credentials for a dependent's finalizer")
+	require.NoError(t, r.client.Delete(ctx, db))
+	_, err = r.Reconcile(ctx, reconcileReq(pc.Name))
+	require.NoError(t, err)
+	require.True(t, apierrors.IsNotFound(r.client.Get(ctx, reconcileReq(pc.Name).NamespacedName, pc)))
+}
+
+func TestProviderGuardCoversRegisteredResources(t *testing.T) {
+	t.Parallel()
+	scheme := testScheme()
+	indexed := map[string]bool{}
+	for _, entry := range managedResourceTypes() {
+		gvks, _, err := scheme.ObjectKinds(entry.proto)
+		require.NoError(t, err)
+		require.Len(t, gvks, 1)
+		kind := gvks[0].Kind
+		require.False(t, indexed[kind], "duplicate provider index for %s", kind)
+		indexed[kind] = true
+		list := entry.newList()
+		kinds, _, err := scheme.ObjectKinds(list)
+		require.NoError(t, err)
+		require.Contains(t, kinds, snowplanev1alpha1.GroupVersion.WithKind(kind+"List"))
+	}
+	for kind := range scheme.KnownTypes(snowplanev1alpha1.GroupVersion) {
+		obj, err := scheme.New(snowplanev1alpha1.GroupVersion.WithKind(kind))
+		require.NoError(t, err)
+		if _, ok := obj.(interface {
+			GetProviderRef() snowplanev1alpha1.ProviderReference
+		}); ok {
+			require.True(t, indexed[kind], "missing in-use guard for %s", kind)
+		}
+	}
+}
+
+func TestProviderHealthTracksCurrentGenerationAndRecovery(t *testing.T) {
+	t.Parallel()
+	pc := newTestPC("health-generation")
+	pc.Generation = 7
+	key := provider.ProviderCacheKey(pc.Namespace, pc.Name)
+	t.Cleanup(func() { metrics.DeleteProviderConfigHealthy(key) })
+	var failed bool
+	r, factory, _ := newTestReconciler(func(context.Context, clientfactory.SnowflakeClient) error {
+		if failed {
+			return fmt.Errorf("simulated unavailable provider")
+		}
+		return nil
+	}, pc, newTestSecret())
+	t.Cleanup(factory.Close)
+	req := reconcileReq(pc.Name)
+	for _, outage := range []bool{false, true, false} {
+		failed = outage
+		result, err := r.Reconcile(t.Context(), req)
+		var observed snowplanev1alpha1.ProviderConfig
+		require.NoError(t, r.client.Get(t.Context(), req.NamespacedName, &observed))
+		ready := conditions.Get(&observed, snowplanev1alpha1.TypeReady)
+		require.NotNil(t, ready)
+		require.Equal(t, pc.Generation, ready.ObservedGeneration)
+		var sample dto.Metric
+		require.NoError(t, metrics.ProviderConfigHealthy.WithLabelValues(key, pc.Spec.Account).Write(&sample))
+		if failed {
+			require.Error(t, err)
+			require.Equal(t, metav1.ConditionFalse, ready.Status)
+			require.Equal(t, snowplanev1alpha1.ReasonPingFailed, ready.Reason)
+			require.Zero(t, sample.GetGauge().GetValue())
+		} else {
+			require.NoError(t, err)
+			require.Positive(t, result.RequeueAfter)
+			require.Equal(t, metav1.ConditionTrue, ready.Status)
+			require.Equal(t, pc.Generation, observed.Status.ObservedGeneration)
+			require.Equal(t, 1.0, sample.GetGauge().GetValue())
+		}
+	}
 }

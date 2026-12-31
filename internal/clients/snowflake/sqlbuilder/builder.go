@@ -460,6 +460,28 @@ func (b *Builder) Err() error {
 	return b.err
 }
 
+// Identifier assignments refer to a single object with an exact name.
+// Unlike string values these require double quotes even for mixed case.
+func identifierAssignment(key, name string) (string, error) {
+	if name == "" || strings.ContainsRune(name, '\x00') {
+		return "", fmt.Errorf("%s requires a nonempty identifier without NUL", key)
+	}
+	return key + " = " + QuoteIdentifier(name), nil
+}
+
+// SetIdentifier appends a single quoted identifier assignment to CREATE.
+func (b *Builder) SetIdentifier(key string, value *string) {
+	if value == nil {
+		return
+	}
+	assignment, err := identifierAssignment(key, *value)
+	if err != nil {
+		b.err = errors.Join(b.err, err)
+		return
+	}
+	fmt.Fprintf(&b.Builder, " %s", assignment)
+}
+
 // SetString appends ` KEY = 'escaped_value'` when value is non-nil.
 func (b *Builder) SetString(key string, value *string) {
 	if value != nil {
@@ -578,6 +600,19 @@ type SetClauses struct {
 // or nil if no errors occurred.  Multiple errors are joined via errors.Join.
 func (sc *SetClauses) Err() error {
 	return sc.err
+}
+
+// Identifier adds an exact identifier assignment to ALTER.
+func (sc *SetClauses) Identifier(key string, value *string) {
+	if value == nil {
+		return
+	}
+	assignment, err := identifierAssignment(key, *value)
+	if err != nil {
+		sc.err = errors.Join(sc.err, err)
+		return
+	}
+	sc.clauses = append(sc.clauses, assignment)
 }
 
 // String appends a `KEY = 'escaped_value'` clause when value is non-nil.
@@ -764,9 +799,10 @@ func ShowParameters(objectType, identifier string) string {
 //
 // Otherwise:
 //
-//	CREATE [TRANSIENT] <objectType> IF NOT EXISTS <fqn>
+//	CREATE [TRANSIENT] <objectType> <fqn>
 //
-// This covers ~25 buildCreateXxxSQL functions that share the same pattern.
+// Initial creation must fail on a duplicate. Only a verified managed
+// update may request the full-definition CREATE OR ALTER variant.
 func BuildCreatePreamble(b *Builder, objectType string, fqn string, useCreateOrAlter bool, transient bool) {
 	if useCreateOrAlter {
 		b.WriteString("CREATE OR ALTER")
@@ -778,9 +814,5 @@ func BuildCreatePreamble(b *Builder, objectType string, fqn string, useCreateOrA
 		b.WriteString(" TRANSIENT")
 	}
 
-	if useCreateOrAlter {
-		_, _ = fmt.Fprintf(b, " %s %s", objectType, fqn)
-	} else {
-		_, _ = fmt.Fprintf(b, " %s IF NOT EXISTS %s", objectType, fqn)
-	}
+	_, _ = fmt.Fprintf(b, " %s %s", objectType, fqn)
 }

@@ -1935,8 +1935,8 @@ func (s *SecretWithAuthorizationCodeGrantSpec) Validate() error {
 		errs = append(errs, errors.New("spec.apiAuthentication is required"))
 	}
 
-	if s.OAuthRefreshToken == "" {
-		errs = append(errs, errors.New("spec.oauthRefreshToken is required"))
+	if s.OAuthRefreshTokenRef.Name == "" || s.OAuthRefreshTokenRef.Key == "" || s.OAuthRefreshTokenRef.Namespace != "" {
+		errs = append(errs, errors.New("spec.oauthRefreshTokenRef requires a local Secret name and key without a namespace"))
 	}
 
 	if s.OAuthRefreshTokenExpiryTime == "" {
@@ -1970,8 +1970,8 @@ func (s *SecretWithBasicAuthenticationSpec) Validate() error {
 		errs = append(errs, errors.New("spec.username is required"))
 	}
 
-	if s.Password == "" {
-		errs = append(errs, errors.New("spec.password is required"))
+	if s.PasswordRef.Name == "" || s.PasswordRef.Key == "" || s.PasswordRef.Namespace != "" {
+		errs = append(errs, errors.New("spec.passwordRef requires a local Secret name and key without a namespace"))
 	}
 
 	if err := s.CommonSpec.Validate(); err != nil {
@@ -1997,8 +1997,8 @@ func (s *SecretWithGenericStringSpec) Validate() error {
 		errs = append(errs, err)
 	}
 
-	if s.SecretString == "" {
-		errs = append(errs, errors.New("spec.secretString is required"))
+	if s.SecretStringRef.Name == "" || s.SecretStringRef.Key == "" || s.SecretStringRef.Namespace != "" {
+		errs = append(errs, errors.New("spec.secretStringRef requires a local Secret name and key without a namespace"))
 	}
 
 	if err := s.CommonSpec.Validate(); err != nil {
@@ -2119,6 +2119,7 @@ var ValidFieldExportSourceKinds = map[string]struct{}{
 	"ExternalVolume":                   {},
 	"CortexSearchService":              {},
 	"GitRepository":                    {},
+	"DBTProject":                       {},
 	"Streamlit":                        {},
 	"FileFormat":                       {},
 	"Pipe":                             {},
@@ -2705,6 +2706,20 @@ func containsDestructiveSQL(sql string) bool {
 	return destructiveKeywordsRe.MatchString(sql)
 }
 
+// ValidateRevert checks the deletion policy again immediately before cleanup.
+func (s *SQLStatementSpec) ValidateRevert() error {
+	if s.Revert == nil {
+		return nil
+	}
+	if strings.TrimSpace(*s.Revert) == "" {
+		return errors.New("spec.revert must not be blank when set")
+	}
+	if !s.DangerousAllowDestructive && containsDestructiveSQL(*s.Revert) {
+		return errors.New("spec.revert contains destructive SQL. Set spec.dangerousAllowDestructive=true to proceed")
+	}
+	return nil
+}
+
 // Validate checks the SQLStatementSpec for configuration errors.
 func (s *SQLStatementSpec) Validate() error {
 	var errs []error
@@ -2718,25 +2733,23 @@ func (s *SQLStatementSpec) Validate() error {
 		errs = append(errs, errors.New("spec.observeExpect requires spec.observe to be set"))
 	}
 
-	// Validate observe is not blank when set.
-	if s.Observe != nil && strings.TrimSpace(*s.Observe) == "" {
-		errs = append(errs, errors.New("spec.observe must not be blank when set"))
-	}
-
-	// Validate revert is not blank when set.
-	if s.Revert != nil && strings.TrimSpace(*s.Revert) == "" {
-		errs = append(errs, errors.New("spec.revert must not be blank when set"))
-	}
-
-	// Destructive SQL guard: require explicit opt-in for execute SQL.
-	// Note: spec.revert is exempt from this check because revert SQL is
-	// inherently destructive by design (DROP, REVOKE, etc.). Requiring
-	// dangerousAllowDestructive for every revert would cause unnecessary
-	// friction without adding safety.
-	if !s.DangerousAllowDestructive {
-		if containsDestructiveSQL(s.Execute) {
-			errs = append(errs, errors.New("spec.execute contains destructive SQL (DROP/TRUNCATE/DELETE/REMOVE); set spec.dangerousAllowDestructive=true to proceed"))
+	if s.Observe != nil {
+		words := strings.Fields(*s.Observe)
+		if len(words) == 0 {
+			errs = append(errs, errors.New("spec.observe must not be blank when set"))
+		} else {
+			switch strings.ToUpper(words[0]) {
+			case "SELECT", "SHOW", "DESC", "DESCRIBE":
+			default:
+				errs = append(errs, errors.New("spec.observe must start with SELECT, SHOW, DESC or DESCRIBE"))
+			}
 		}
+	}
+	if err := s.ValidateRevert(); err != nil {
+		errs = append(errs, err)
+	}
+	if !s.DangerousAllowDestructive && containsDestructiveSQL(s.Execute) {
+		errs = append(errs, errors.New("spec.execute contains destructive SQL (DROP/TRUNCATE/DELETE/REMOVE). Set spec.dangerousAllowDestructive=true to proceed"))
 	}
 
 	if err := s.CommonSpec.Validate(); err != nil {

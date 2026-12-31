@@ -1,0 +1,19 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: FunctionScala
+metadata:
+  name: orders-function-scala
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_FUNCTION_SCALA
+  databaseName: PRODUCT
+  schemaName: ORDERS
+  returns: VARCHAR
+  snowparkPackage: com.snowflake:snowpark:latest
+  runtimeVersion: '2.12'
+  handler: Review.run
+  body: 'object Review { def run(): String = "ok" }'

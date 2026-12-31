@@ -47,7 +47,7 @@ func TestGrantOwnership_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.GrantOwnership{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.GrantOwnership{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -114,7 +114,7 @@ func TestGrantOwnership_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.GrantOwnership{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.GrantOwnership{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: TagAssociation
 metadata:
   name: warehouse-cost-center
+  namespace: snowplane-system
 spec:
   providerRef:
     name: default

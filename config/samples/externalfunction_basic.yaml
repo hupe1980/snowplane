@@ -1,0 +1,17 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: ExternalFunction
+metadata:
+  name: orders-external-function
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_EXTERNAL_FUNCTION
+  databaseName: PRODUCT
+  schemaName: ORDERS
+  apiIntegrationName: ORDERS_API
+  url: https://api.example.com/orders
+  returnType: VARCHAR

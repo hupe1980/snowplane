@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,6 +20,7 @@ import (
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
+	"github.com/hupe1980/snowplane/internal/ratelimit"
 	"github.com/hupe1980/snowplane/internal/utils/conditions"
 )
 
@@ -29,13 +32,51 @@ func testScheme() *runtime.Scheme {
 	return s
 }
 
-// testConditionedObject implements conditions.ConditionedObject for tests.
-type testConditionedObject struct {
-	conditions []metav1.Condition
+type testConditionedObject = snowplanev1alpha1.Database
+
+func TestResolveClientReportsRateLimitDeadline(t *testing.T) {
+	t.Parallel()
+	pc := newReadyPC("default")
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(pc).Build()
+	factory := clientfactory.NewClientFactory()
+	defer factory.Close()
+	limit := ratelimit.New(ratelimit.Options{QPS: 0.01, Burst: 1})
+	_, _, err := limit.Wait(t.Context(), ProviderCacheKey(pc.Namespace, pc.Name), "database")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	obj := &testConditionedObject{}
+	_, err = ResolveClient(ctx, c, factory, obj,
+		snowplanev1alpha1.ProviderReference{Name: pc.Name}, pc.Namespace, limit, nil, "database")
+	require.ErrorContains(t, err, "rate limit wait")
+	ready := conditions.Get(obj, snowplanev1alpha1.TypeReady)
+	require.NotNil(t, ready)
+	require.Equal(t, snowplanev1alpha1.ReasonDependencyWait, ready.Reason)
 }
 
-func (o *testConditionedObject) GetConditions() []metav1.Condition  { return o.conditions }
-func (o *testConditionedObject) SetConditions(c []metav1.Condition) { o.conditions = c }
+func TestResolveClientRechecksProviderAfterQueueing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		pc := newReadyPC("default")
+		pc.Finalizers = []string{"test.example.org/in-use"}
+		c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(pc).Build()
+		factory := clientfactory.NewClientFactory()
+		defer factory.Close()
+		limit := ratelimit.New(ratelimit.Options{QPS: 1, Burst: 1})
+		_, _, err := limit.Wait(ctx, ProviderCacheKey(pc.Namespace, pc.Name), "database")
+		require.NoError(t, err)
+		result := make(chan error, 1)
+		go func() {
+			_, err := ResolveClient(ctx, c, factory, &testConditionedObject{},
+				snowplanev1alpha1.ProviderReference{Name: pc.Name}, pc.Namespace, limit, nil, "database")
+			result <- err
+		}()
+		synctest.Wait() // The request is blocked waiting for the next token.
+		require.NoError(t, c.Delete(ctx, pc))
+		require.ErrorIs(t, <-result, ErrProviderConfigNotReady)
+	})
+}
 
 func newReadyPC(namespace string) *snowplanev1alpha1.ProviderConfig {
 	pc := &snowplanev1alpha1.ProviderConfig{
@@ -103,255 +144,22 @@ func TestResolveClient_Success(t *testing.T) {
 	assert.Equal(t, "acct", resolved.Account)
 }
 
-func TestResolveClient_CrossNamespace(t *testing.T) {
-	t.Parallel()
-
-	// ProviderConfig lives in "system" namespace, resource lives in "team-a" namespace.
-	pc := newReadyPC("system")
-	secret := newTestSecret("system")
-
-	c := fake.NewClientBuilder().
-		WithScheme(testScheme()).
-		WithRuntimeObjects(pc, secret).
-		WithStatusSubresource(&snowplanev1alpha1.ProviderConfig{}).
-		Build()
-
-	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-		return &fakeSnowflakeClient{}, nil
-	})
-
-	obj := &testConditionedObject{}
-	ref := snowplanev1alpha1.ProviderReference{Name: "default-pc", Namespace: "system"}
-
-	// Resource namespace is "team-a" but providerRef.namespace overrides to "system".
-	resolved, err := ResolveClient(context.Background(), c, factory, obj, ref, "team-a", nil, nil, "test")
-	require.NoError(t, err)
-	assert.NotNil(t, resolved.Client)
-	assert.Equal(t, "default-pc", resolved.Name)
-	assert.Equal(t, "system/default-pc", resolved.CacheKey)
-	assert.Equal(t, "acct", resolved.Account)
-}
-
-func TestResolveClient_AllowedNamespaces_Allowed(t *testing.T) {
-	t.Parallel()
-
-	pc := newReadyPC("system")
-	pc.Spec.AllowedNamespaces = []string{"team-a", "team-b"}
-	secret := newTestSecret("system")
-
-	c := fake.NewClientBuilder().
-		WithScheme(testScheme()).
-		WithRuntimeObjects(pc, secret).
-		WithStatusSubresource(&snowplanev1alpha1.ProviderConfig{}).
-		Build()
-
-	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-		return &fakeSnowflakeClient{}, nil
-	})
-
-	obj := &testConditionedObject{}
-	ref := snowplanev1alpha1.ProviderReference{Name: "default-pc", Namespace: "system"}
-
-	resolved, err := ResolveClient(context.Background(), c, factory, obj, ref, "team-a", nil, nil, "test")
-	require.NoError(t, err)
-	assert.NotNil(t, resolved.Client)
-}
-
-func TestResolveClient_AllowedNamespaces_Denied(t *testing.T) {
-	t.Parallel()
-
-	pc := newReadyPC("system")
-	pc.Spec.AllowedNamespaces = []string{"team-a", "team-b"}
-	secret := newTestSecret("system")
-
-	c := fake.NewClientBuilder().
-		WithScheme(testScheme()).
-		WithRuntimeObjects(pc, secret).
-		WithStatusSubresource(&snowplanev1alpha1.ProviderConfig{}).
-		Build()
-
-	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-		return &fakeSnowflakeClient{}, nil
-	})
-
-	obj := &testConditionedObject{}
-	ref := snowplanev1alpha1.ProviderReference{Name: "default-pc", Namespace: "system"}
-
-	_, err := ResolveClient(context.Background(), c, factory, obj, ref, "team-c", nil, nil, "test")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "namespace not allowed")
-
-	cond := conditions.Get(obj, snowplanev1alpha1.TypeReady)
-	require.NotNil(t, cond)
-	assert.Equal(t, metav1.ConditionFalse, cond.Status)
-	assert.Equal(t, snowplanev1alpha1.ReasonNamespaceNotAllowed, cond.Reason)
-	assert.Contains(t, cond.Message, "team-c")
-}
-
-func TestResolveClient_AllowedNamespaces_Wildcard(t *testing.T) {
-	t.Parallel()
-
-	pc := newReadyPC("system")
-	pc.Spec.AllowedNamespaces = []string{"*"}
-	secret := newTestSecret("system")
-
-	c := fake.NewClientBuilder().
-		WithScheme(testScheme()).
-		WithRuntimeObjects(pc, secret).
-		WithStatusSubresource(&snowplanev1alpha1.ProviderConfig{}).
-		Build()
-
-	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-		return &fakeSnowflakeClient{}, nil
-	})
-
-	obj := &testConditionedObject{}
-	ref := snowplanev1alpha1.ProviderReference{Name: "default-pc", Namespace: "system"}
-
-	resolved, err := ResolveClient(context.Background(), c, factory, obj, ref, "any-namespace", nil, nil, "test")
-	require.NoError(t, err)
-	assert.NotNil(t, resolved.Client)
-}
-
-func TestResolveClient_AllowedNamespaces_EmptyListAllowsAll(t *testing.T) {
-	t.Parallel()
-
-	pc := newReadyPC("system")
-	// AllowedNamespaces is nil (empty) — should allow all namespaces.
-	secret := newTestSecret("system")
-
-	c := fake.NewClientBuilder().
-		WithScheme(testScheme()).
-		WithRuntimeObjects(pc, secret).
-		WithStatusSubresource(&snowplanev1alpha1.ProviderConfig{}).
-		Build()
-
-	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-		return &fakeSnowflakeClient{}, nil
-	})
-
-	obj := &testConditionedObject{}
-	ref := snowplanev1alpha1.ProviderReference{Name: "default-pc", Namespace: "system"}
-
-	resolved, err := ResolveClient(context.Background(), c, factory, obj, ref, "any-ns", nil, nil, "test")
-	require.NoError(t, err)
-	assert.NotNil(t, resolved.Client)
-}
-
-func TestResolveClient_AllowedNamespaceSelector_MatchLabels(t *testing.T) {
-	t.Parallel()
-
-	pc := newReadyPC("system")
-	pc.Spec.AllowedNamespaceSelector = &metav1.LabelSelector{
-		MatchLabels: map[string]string{"team": "analytics"},
+func TestDenyRemoteProviderBeforeCredentials(t *testing.T) {
+	for _, list := range [][]string{nil, {"*"}, {"team-a"}, {"team-a", "*"}} {
+		pc := newReadyPC("system")
+		pc.Spec.AllowedNamespaces = list
+		c := fake.NewClientBuilder().WithScheme(testScheme()).WithRuntimeObjects(pc).Build()
+		obj := &testConditionedObject{}
+		_, err := ResolveClient(context.Background(), c, nil, obj, snowplanev1alpha1.ProviderReference{Name: pc.Name, Namespace: pc.Namespace}, "team-a", nil, nil, "test")
+		require.ErrorContains(t, err, "namespace not allowed")
 	}
-	secret := newTestSecret("system")
-
-	// Namespace with matching label.
-	ns := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   "team-analytics",
-			Labels: map[string]string{"team": "analytics"},
-		},
-	}
-
-	c := fake.NewClientBuilder().
-		WithScheme(testScheme()).
-		WithRuntimeObjects(pc, secret, ns).
-		WithStatusSubresource(&snowplanev1alpha1.ProviderConfig{}).
-		Build()
-
-	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-		return &fakeSnowflakeClient{}, nil
-	})
-
-	obj := &testConditionedObject{}
-	ref := snowplanev1alpha1.ProviderReference{Name: "default-pc", Namespace: "system"}
-
-	resolved, err := ResolveClient(context.Background(), c, factory, obj, ref, "team-analytics", nil, nil, "test")
-	require.NoError(t, err)
-	assert.NotNil(t, resolved.Client)
 }
 
-func TestResolveClient_AllowedNamespaceSelector_NoMatch(t *testing.T) {
-	t.Parallel()
-
+func TestCredentialsStayLocal(t *testing.T) {
 	pc := newReadyPC("system")
-	pc.Spec.AllowedNamespaceSelector = &metav1.LabelSelector{
-		MatchLabels: map[string]string{"team": "analytics"},
-	}
-	secret := newTestSecret("system")
-
-	// Namespace without matching label.
-	ns := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   "team-marketing",
-			Labels: map[string]string{"team": "marketing"},
-		},
-	}
-
-	c := fake.NewClientBuilder().
-		WithScheme(testScheme()).
-		WithRuntimeObjects(pc, secret, ns).
-		WithStatusSubresource(&snowplanev1alpha1.ProviderConfig{}).
-		Build()
-
-	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-		return &fakeSnowflakeClient{}, nil
-	})
-
-	obj := &testConditionedObject{}
-	ref := snowplanev1alpha1.ProviderReference{Name: "default-pc", Namespace: "system"}
-
-	_, err := ResolveClient(context.Background(), c, factory, obj, ref, "team-marketing", nil, nil, "test")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "namespace not allowed")
-
-	cond := conditions.Get(obj, snowplanev1alpha1.TypeReady)
-	require.NotNil(t, cond)
-	assert.Equal(t, snowplanev1alpha1.ReasonNamespaceNotAllowed, cond.Reason)
-}
-
-func TestResolveClient_AllowedNamespaceSelector_ORWithStaticList(t *testing.T) {
-	t.Parallel()
-
-	pc := newReadyPC("system")
-	pc.Spec.AllowedNamespaces = []string{"team-a"}
-	pc.Spec.AllowedNamespaceSelector = &metav1.LabelSelector{
-		MatchLabels: map[string]string{"env": "prod"},
-	}
-	secret := newTestSecret("system")
-
-	// team-b: not in static list, but has matching label → allowed via selector.
-	nsB := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   "team-b",
-			Labels: map[string]string{"env": "prod"},
-		},
-	}
-
-	c := fake.NewClientBuilder().
-		WithScheme(testScheme()).
-		WithRuntimeObjects(pc, secret, nsB).
-		WithStatusSubresource(&snowplanev1alpha1.ProviderConfig{}).
-		Build()
-
-	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-		return &fakeSnowflakeClient{}, nil
-	})
-
-	// team-a: allowed via static list (no namespace object needed).
-	objA := &testConditionedObject{}
-	refA := snowplanev1alpha1.ProviderReference{Name: "default-pc", Namespace: "system"}
-	resolvedA, err := ResolveClient(context.Background(), c, factory, objA, refA, "team-a", nil, nil, "test")
-	require.NoError(t, err)
-	assert.NotNil(t, resolvedA.Client)
-
-	// team-b: allowed via selector.
-	objB := &testConditionedObject{}
-	resolvedB, err := ResolveClient(context.Background(), c, factory, objB, refA, "team-b", nil, nil, "test")
-	require.NoError(t, err)
-	assert.NotNil(t, resolvedB.Client)
+	pc.Spec.Credentials.SecretRef.Namespace = "other"
+	_, _, err := LoadConfig(context.Background(), nil, pc)
+	require.ErrorContains(t, err, "provider namespace")
 }
 
 func TestResolveClient_AllowedDatabases_Propagated(t *testing.T) {
@@ -393,7 +201,9 @@ func TestIsDatabaseAllowed(t *testing.T) {
 		{"empty_allows_all", &ResolvedProvider{}, "ANY", true},
 		{"wildcard", &ResolvedProvider{AllowedDatabases: []string{"*"}}, "ANY", true},
 		{"match", &ResolvedProvider{AllowedDatabases: []string{"ANALYTICS"}}, "ANALYTICS", true},
-		{"case_insensitive", &ResolvedProvider{AllowedDatabases: []string{"Analytics"}}, "ANALYTICS", true},
+		{"case_sensitive", &ResolvedProvider{AllowedDatabases: []string{"Analytics"}}, "ANALYTICS", false},
+		{"quoted", &ResolvedProvider{AllowedDatabases: []string{"Analytics"}}, `"Analytics"`, true},
+		{"escaped_quote", &ResolvedProvider{AllowedDatabases: []string{`D"B`}}, `"D""B"`, true},
 		{"denied", &ResolvedProvider{AllowedDatabases: []string{"ANALYTICS"}}, "RAW", false},
 	}
 
@@ -415,7 +225,12 @@ func TestIsSchemaAllowed(t *testing.T) {
 		{"empty_allows_all", &ResolvedProvider{}, "DB", "S", true},
 		{"wildcard", &ResolvedProvider{AllowedSchemas: []string{"*"}}, "DB", "S", true},
 		{"fqn_match", &ResolvedProvider{AllowedSchemas: []string{"DB.PUBLIC"}}, "DB", "PUBLIC", true},
-		{"fqn_case_insensitive", &ResolvedProvider{AllowedSchemas: []string{"db.public"}}, "DB", "PUBLIC", true},
+		{"fqn_case_sensitive", &ResolvedProvider{AllowedSchemas: []string{"db.public"}}, "DB", "PUBLIC", false},
+		{"quoted_reference", &ResolvedProvider{AllowedSchemas: []string{"Db.MySchema"}}, `"Db"`, `"Db"."MySchema"`, true},
+		{"mixed_reference", &ResolvedProvider{AllowedSchemas: []string{"Db.MySchema"}}, "Db", `"Db"."MySchema"`, true},
+		{"quoted_name_only", &ResolvedProvider{AllowedSchemas: []string{"Db.MySchema"}}, `"Db"`, `"MySchema"`, true},
+		{"wrong_case", &ResolvedProvider{AllowedSchemas: []string{"Db.MySchema"}}, `"Db"`, `"Db"."myschema"`, false},
+		{"wrong_parent", &ResolvedProvider{}, "Db", `"Other"."MySchema"`, false},
 		{"fqn_wrong_db", &ResolvedProvider{AllowedSchemas: []string{"DB.PUBLIC"}}, "OTHER", "PUBLIC", false},
 		{"name_only", &ResolvedProvider{AllowedSchemas: []string{"PUBLIC"}}, "ANY", "PUBLIC", true},
 		{"name_only_denied", &ResolvedProvider{AllowedSchemas: []string{"PUBLIC"}}, "DB", "STAGING", false},
@@ -424,6 +239,33 @@ func TestIsSchemaAllowed(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, IsSchemaAllowed(tt.resolved, tt.database, tt.schema), tt.name)
 	}
+}
+
+func TestScopePolicyUsesSameNamesForDirectObjectsAndReferences(t *testing.T) {
+	t.Parallel()
+	const database, schema = `Data"Base`, "MixedCase"
+	policy := &ResolvedProvider{
+		AllowedDatabases: []string{database},
+		AllowedSchemas:   []string{database + "." + schema},
+	}
+	db := &snowplanev1alpha1.Database{}
+	db.Spec.Name = database
+	require.True(t, IsDatabaseAllowed(policy, db.GetScopeDatabaseName()))
+	require.Empty(t, db.GetScopeSchemaName())
+
+	sc := &snowplanev1alpha1.Schema{}
+	sc.Status.DatabaseName = snowflake.NewAccountObjectIdentifier(database).FullyQualifiedName()
+	sc.Spec.Name = schema
+	require.True(t, IsSchemaAllowed(policy, sc.GetScopeDatabaseName(), sc.GetScopeSchemaName()))
+	sc.Spec.Name = "MIXEDCASE"
+	require.False(t, IsSchemaAllowed(policy, sc.GetScopeDatabaseName(), sc.GetScopeSchemaName()))
+
+	table := &snowplanev1alpha1.Table{}
+	table.Status.DatabaseName = sc.Status.DatabaseName
+	table.Status.SchemaName = snowflake.NewDatabaseObjectIdentifier(database, schema).FullyQualifiedName()
+	require.True(t, IsSchemaAllowed(policy, table.GetScopeDatabaseName(), table.GetScopeSchemaName()))
+	table.Status.SchemaName = snowflake.NewDatabaseObjectIdentifier("Other", schema).FullyQualifiedName()
+	require.False(t, IsSchemaAllowed(policy, table.GetScopeDatabaseName(), table.GetScopeSchemaName()))
 }
 
 func TestResolveClient_ProviderConfigNotFound(t *testing.T) {
@@ -635,10 +477,10 @@ func TestIsRefNamespaceAllowed(t *testing.T) {
 		targetNS string
 		want     bool
 	}{
-		{"empty_allows_all", &ResolvedProvider{}, "team-a", "infra", true},
+		{"local_only", &ResolvedProvider{}, "team-a", "infra", false},
 		{"same_ns_always_allowed", &ResolvedProvider{AllowedRefNamespaces: []string{"SAME"}}, "team-a", "team-a", true},
 		{"empty_target_always_allowed", &ResolvedProvider{AllowedRefNamespaces: []string{"SAME"}}, "team-a", "", true},
-		{"wildcard", &ResolvedProvider{AllowedRefNamespaces: []string{"*"}}, "team-a", "infra", true},
+		{"wildcard", &ResolvedProvider{AllowedRefNamespaces: []string{"*"}}, "team-a", "infra", false},
 		{"SAME_denies_cross_ns", &ResolvedProvider{AllowedRefNamespaces: []string{"SAME"}}, "team-a", "infra", false},
 		{"explicit_match", &ResolvedProvider{AllowedRefNamespaces: []string{"infra", "shared"}}, "team-a", "infra", true},
 		{"explicit_denied", &ResolvedProvider{AllowedRefNamespaces: []string{"infra", "shared"}}, "team-a", "forbidden", false},
@@ -692,4 +534,80 @@ func (f *fakeSnowflakeClient) Query(_ context.Context, _ string, _ ...any) (*sql
 }
 func (f *fakeSnowflakeClient) WithRole(_ context.Context, _ string) (*snowflake.Client, func(context.Context), error) {
 	return nil, nil, nil
+}
+
+func TestResolveClientChecksCurrentGenerationAndRoleBeforeCredentials(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		role        string
+		override    string
+		stale       bool
+		terminating bool
+		reason      string
+	}{
+		{name: "stale readiness", role: "SYSADMIN", stale: true, reason: snowplanev1alpha1.ReasonDependencyWait},
+		{name: "terminating but still ready", role: "SYSADMIN", terminating: true, reason: snowplanev1alpha1.ReasonDependencyWait},
+		{name: "removed provider role", role: "ACCOUNTADMIN", override: "SYSADMIN", reason: snowplanev1alpha1.ReasonRoleNotAllowed},
+		{name: "implicit provider role", reason: snowplanev1alpha1.ReasonRoleNotAllowed},
+		{name: "denied resource role", role: "SYSADMIN", override: "ACCOUNTADMIN", reason: snowplanev1alpha1.ReasonRoleNotAllowed},
+		{name: "allowed resource role", role: "SYSADMIN", override: "USERADMIN", reason: snowplanev1alpha1.ReasonCredentialsError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pc := newReadyPC("test")
+			pc.Spec.Role = tc.role
+			if tc.stale {
+				pc.Generation++
+			}
+			if tc.terminating {
+				now := metav1.Now()
+				pc.DeletionTimestamp = &now
+				pc.Finalizers = []string{"example.org/finalizer"}
+			}
+			db := &snowplanev1alpha1.Database{}
+			if tc.override != "" {
+				db.Spec.UseRole = &tc.override
+			}
+			c := fake.NewClientBuilder().WithScheme(testScheme()).WithRuntimeObjects(pc).Build()
+			f := clientfactory.NewClientFactory().WithAllowedRoles(map[string]bool{"SYSADMIN": true, "USERADMIN": true})
+			defer f.Close()
+			_, err := ResolveClient(t.Context(), c, f, db, snowplanev1alpha1.ProviderReference{Name: pc.Name}, pc.Namespace, nil, nil, "db")
+			require.Error(t, err)
+			ready := conditions.Get(db, snowplanev1alpha1.TypeReady)
+			require.NotNil(t, ready)
+			require.Equal(t, tc.reason, ready.Reason)
+		})
+	}
+}
+
+func TestResolveClientUsesApprovedRoleAndRegion(t *testing.T) {
+	t.Parallel()
+	for _, restricted := range []bool{false, true} {
+		pc := newReadyPC("test")
+		pc.Spec.Role = "DataAdmin"
+		override := "DataWriter"
+		db := &snowplanev1alpha1.Database{}
+		db.Spec.UseRole = &override
+		c := fake.NewClientBuilder().WithScheme(testScheme()).WithRuntimeObjects(pc, newTestSecret("test")).Build()
+		var connectionRole string
+		f := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, cfg snowflake.Config) (clientfactory.SnowflakeClient, error) {
+			connectionRole = cfg.Role
+			return &fakeSnowflakeClient{}, nil
+		})
+		if restricted {
+			f.WithAllowedRoles(map[string]bool{"DATAADMIN": true, "DATAWRITER": true})
+		}
+		resolved, err := ResolveClient(t.Context(), c, f, db, snowplanev1alpha1.ProviderReference{Name: pc.Name}, pc.Namespace, nil, nil, "db")
+		f.Close()
+		require.NoError(t, err)
+		require.Equal(t, pc.Spec.Region, resolved.Region)
+		if restricted {
+			require.Equal(t, "DATAADMIN", connectionRole)
+			require.Equal(t, "DATAWRITER", resolved.UseRole)
+		} else {
+			require.Equal(t, pc.Spec.Role, connectionRole)
+			require.Equal(t, override, resolved.UseRole)
+		}
+	}
 }

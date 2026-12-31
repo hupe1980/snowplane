@@ -106,6 +106,7 @@ func newTestDatabase(name, namespace string) *snowplanev1alpha1.Database {
 				Conditions: []metav1.Condition{
 					{
 						Type:               snowplanev1alpha1.TypeReady,
+						ObservedGeneration: 1,
 						Status:             metav1.ConditionTrue,
 						Reason:             "Available",
 						Message:            "Database is ready",
@@ -266,6 +267,7 @@ func TestReconcile_AlterRole(t *testing.T) {
 	db := newTestDatabase("my-db", "default")
 	r := newTestReconciler(mock, role, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 
@@ -289,7 +291,9 @@ func TestReconcile_DeleteRole(t *testing.T) {
 	dropCalled := false
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.DatabaseObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.DatabaseObjectIdentifier) (*snowflake.DatabaseRoleObservation, error) {
+			return &snowflake.DatabaseRoleObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.DatabaseObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "DATA_ANALYST", name.Name())
 			assert.Equal(t, "MY_DB", name.DatabaseName())
@@ -300,6 +304,7 @@ func TestReconcile_DeleteRole(t *testing.T) {
 	db := newTestDatabase("my-db", "default")
 	r := newTestReconciler(mock, role, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.True(t, dropCalled)
@@ -326,6 +331,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 	db := newTestDatabase("my-db", "default")
 	r := newTestReconciler(mock, role, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.False(t, dropCalled, "orphan policy should skip Snowflake DROP")
@@ -383,6 +389,7 @@ func TestReconcile_TrackedParametersTracking(t *testing.T) {
 	db := newTestDatabase("my-db", "default")
 	r := newTestReconciler(mock, role, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 

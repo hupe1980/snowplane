@@ -172,6 +172,17 @@ func (b *Breaker) Allow(provider string) error {
 	return nil
 }
 
+// CancelProbe releases a half-open slot if the caller did not contact
+// Snowflake. Local validation and finalizer changes say nothing about health.
+func (b *Breaker) CancelProbe(provider string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if pb := b.breakers[provider]; pb != nil && pb.state == StateHalfOpen {
+		pb.probing = false
+	}
+}
+
 // RecordSuccess records a successful call for the provider.
 // Resets the breaker to Closed state and resets the backoff timeout.
 func (b *Breaker) RecordSuccess(provider string) {

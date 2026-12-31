@@ -35,7 +35,7 @@ serviceAccount:
 workloadIdentity:
   # -- Enable projected ServiceAccount token volume for Workload Identity Federation
   enabled: false
-  # -- Token audience (must match the Snowflake security integration configuration)
+  # -- Token audience (must match the Snowflake service user’s OIDC audience)
   audience: ""
   # -- Token expiration in seconds (kubelet refreshes before expiry)
   expirationSeconds: 3600
@@ -92,19 +92,21 @@ controller:
   # -- Enable the SQLStatement escape-hatch controller.
   # WARNING: This allows executing arbitrary SQL against Snowflake — use with caution.
   enableSQLStatement: false
-  # -- Comma-separated list of controllers to disable (e.g. "grant,view")
+  # -- Comma-separated SQL patterns blocked in SQLStatement execute, observe and revert.
+  sqlStatementDenylist: ""
+  # -- Comma-separated list of controllers to disable (e.g. "internalstage,view")
   disableControllers: ""
-  # -- Comma-separated allowlist of Snowflake roles permitted in ProviderConfig (case-insensitive).
-  # If empty, all roles are allowed. Example: "SYSADMIN,USERADMIN,DATA_ENGINEER".
-  # Set this to prevent namespace admins from escalating to ACCOUNTADMIN or SECURITYADMIN.
+  # -- Comma-separated allowlist of Snowflake roles permitted in ProviderConfig and spec.useRole (case-insensitive).
+  # If empty, all roles are allowed. Example: "SNOWPLANE_ROLE,DATA_ENGINEER".
+  # Use a dedicated Snowflake user with only the required grants.
   allowedRoles: ""
   # -- Per-operation timeout for Snowflake CRUD calls (Observe, Create, Alter, Drop).
   # Increase for large Snowflake accounts or complex operations.
   snowflakeOpTimeout: 60s
 
 # -- Hash-based controller sharding for horizontal scaling.
-# When enabled, each replica deterministically owns a subset of resources
-# based on FNV-1a hash of namespace/name. See docs/production-guide.md.
+# Each shard owns a subset of namespace/name keys. Replicas provide failover.
+# https://hupe1980.github.io/snowplane/production-guide/#horizontal-scaling
 sharding:
   # -- Enable hash-based sharding. Deploy one Helm release per shard,
   # each with a unique shardID in [0, shardCount).
@@ -128,8 +130,8 @@ leaderElection:
 metrics:
   # -- Enable metrics endpoint
   enabled: true
-  # -- Metrics bind address
-  bindAddress: ":8080"
+  # -- Override the metrics bind address. Defaults to :<containerPort>.
+  bindAddress: ""
   # -- Container port for metrics endpoint (must match port in bindAddress)
   containerPort: 8080
   service:
@@ -151,8 +153,8 @@ metrics:
     additionalLabels: {}
 
 healthProbes:
-  # -- Health probe bind address
-  bindAddress: ":8081"
+  # -- Override the health probe bind address. Defaults to :<containerPort>.
+  bindAddress: ""
   # -- Container port for health probes (must match port in bindAddress)
   containerPort: 8081
   liveness:
@@ -172,13 +174,13 @@ healthProbes:
     periodSeconds: 2
 
 rateLimit:
-  # -- Maximum sustained queries per second to Snowflake per controller per provider (0 = disabled)
+  # -- Maximum provider resolutions per second per controller and provider in this process (0 = disabled)
   qps: 10
-  # -- Maximum burst size for per-controller Snowflake API rate limiter
+  # -- Maximum burst size for per-controller provider limiter
   burst: 20
-  # -- Maximum aggregate queries per second to Snowflake per account (provider) across all controllers (0 = disabled)
+  # -- Aggregate provider resolutions per second across controllers per namespace and provider in this process (0 = disabled)
   accountQps: 50
-  # -- Maximum burst size for per-account aggregate Snowflake API rate limiter
+  # -- Maximum burst size for per-provider aggregate limiter
   accountBurst: 100
 
 logging:
@@ -190,6 +192,7 @@ logging:
 # -- PodDisruptionBudget configuration
 podDisruptionBudget:
   enabled: true
+  # Setting minAvailable overrides maxUnavailable.
   maxUnavailable: 1
 
 # -- NetworkPolicy configuration.
@@ -204,11 +207,6 @@ networkPolicy:
   # When non-empty, only these destinations are reachable on ports 443 and 6443.
   # Include both Snowflake IP ranges AND your Kubernetes API server endpoint.
   # When empty (default), HTTPS egress is allowed to all destinations.
-  # Example:
-  #   egressCIDRs:
-  #     - 52.25.0.0/16       # Snowflake US West (AWS)
-  #     - 104.198.0.0/16     # Snowflake US Central (GCP)
-  #     - 10.96.0.1/32       # Kubernetes API server ClusterIP
   egressCIDRs: []
   # -- Restrict metrics ingress to pods in a specific namespace (e.g. monitoring).
   # When set, only pods in this namespace can reach the metrics and health-probe ports.
@@ -242,8 +240,8 @@ rbac:
   secrets:
     # -- Grant read access (get, list, watch) to Secrets cluster-wide.
     # Required when ProviderConfig uses key-pair or username/password authentication.
-    # Can be set to false when all ProviderConfigs use Workload Identity Federation
-    # and no FieldExport targets a Secret.
+    # Set false for WIF-only installations without Secret references or exports.
+    # This also disables Secret watches and caching in the controller.
     read: true
     # -- Grant write access (create, patch, delete) to Secrets cluster-wide.
     # Required only when FieldExport resources target Secrets.
@@ -252,7 +250,7 @@ rbac:
   configMaps:
     # -- Grant write access (create, patch, delete) to ConfigMaps cluster-wide.
     # Required only when FieldExport resources target ConfigMaps.
-    # Read access (get, list, watch) is always granted for leader election.
+    # Read access (get, list, watch) is always granted for FieldExport.
     # Disabled by default to follow least-privilege principles.
     write: false
 
@@ -283,8 +281,7 @@ grafana:
     annotations: {}
 
 # -- Ownership-conflict validating admission webhook.
-# Rejects CRs at admission time when another CR already manages the same
-# Snowflake resource, preventing post-reconciliation conflict detection.
+# Adds an admission check for conflicting Snowflake resource mappings.
 webhook:
   # -- Enable the ownership-conflict validating webhook.
   enabled: false
@@ -306,5 +303,8 @@ webhook:
     enabled: true
     # -- Override the issuer reference. When empty, a self-signed Issuer is created automatically.
     issuerRef: {}
+    # -- Certificate validity and renewal window in Go duration format.
+    duration: 2160h
+    renewBefore: 720h
   # -- Base64-encoded CA bundle (only needed when certManager.enabled is false).
   caBundle: ""

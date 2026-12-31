@@ -49,11 +49,14 @@ spec:
       # Pipeline name — used to derive Snowflake object names.
       name: string
       # Reference to a Database CR in the same namespace ({name: <cr-name>}).
-      databaseRef: object
+      databaseRef:
+        name: string | required=true
       # Reference to a Schema CR in the same namespace ({name: <cr-name>}).
-      schemaRef: object
+      schemaRef:
+        name: string | required=true
       # Reference to a Warehouse CR for the task. Required when enableStream=true.
-      warehouseRef: object
+      warehouseRef:
+        name: string | required=true
       # Column definitions for the landing table.
       columns: "[]object"
       # Whether to create a change stream on the table.
@@ -64,9 +67,10 @@ spec:
       # SQL statement for the task. Only used when enableStream=true.
       taskSQL: string | default="SELECT 1"
       # ProviderConfig to use for Snowflake connectivity ({name: <cr-name>}).
-      providerRef: object
+      providerRef:
+        name: string | required=true
     status:
-      tableReady: ${table.status.conditions[?(@.type=="Ready")].status}
+      tableReady: ${table.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
       tableFQN: ${table.status.fullyQualifiedName}
 
   resources:

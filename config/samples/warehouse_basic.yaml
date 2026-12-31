@@ -1,11 +1,11 @@
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: Warehouse
 metadata:
-  name: analytics-wh
-  namespace: default
+  name: my-warehouse
+  namespace: snowplane-system
 spec:
   providerRef:
-    name: default-provider
+    name: default
   name: ANALYTICS_WH
   warehouseSize: XSMALL
   autoSuspend: 300

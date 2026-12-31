@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: TableConstraint
 metadata:
   name: fk-order-customer
+  namespace: snowplane-system
 spec:
   providerRef:
     name: default

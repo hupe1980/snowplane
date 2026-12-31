@@ -1,47 +1,46 @@
 package reconciler
 
 import (
+	"slices"
+
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 )
 
-// snowplaneAnnotations lists the user-facing Snowplane annotations that should
-// trigger immediate reconciliation when changed. Controller-internal annotations
-// (creation-initiated, late-initialized) are excluded — they are set by the
-// reconciler itself during a reconcile pass that already handles state changes.
-//
-// Note: adoption-policy, drift-policy, and use-create-or-alter were promoted
-// to spec.managementPolicies fields. Spec changes bump .metadata.generation
-// and are handled by GenerationChangedPredicate, so no annotation entry is needed.
+// Ignore unrelated GitOps annotations to avoid unnecessary remote work.
 var snowplaneAnnotations = []string{
+	snowplanev1alpha1.AnnotationReconcileTrigger,
 	snowplanev1alpha1.AnnotationForceNew,
+	snowplanev1alpha1.AnnotationForceDestroy,
 	snowplanev1alpha1.AnnotationAllowDangerousGrant,
 	snowplanev1alpha1.AnnotationAbandonOnDelete,
 }
 
-// AnnotationChangedPredicate triggers reconciliation when any Snowplane-managed
-// annotation value changes between old and new objects. Only the annotations in
-// [snowplaneAnnotations] are compared — all other annotation changes are ignored.
-//
-// This complements [predicate.GenerationChangedPredicate]: spec changes bump
-// .metadata.generation, but annotation changes do not. Without this predicate,
-// annotation-driven features (force-new, allow-dangerous-grant, abandon-on-delete)
-// would require waiting for the next periodic resync (up to 5 minutes).
-//
-// Design decision: Snowplane uses a *watched* annotation set rather than
-// Crossplane's *ignored* annotation set. This is more restrictive (fewer
-// spurious reconciles) and safer against annotation noise from GitOps tools.
-type AnnotationChangedPredicate struct {
+// LifecycleChangedPredicate catches finalizer registration, deletion and requests
+// that do not bump the resource generation.
+type LifecycleChangedPredicate struct {
 	predicate.Funcs
+	finalizer string
 }
 
-// Update returns true when a snowplane-managed annotation value differs between
-// the old and new objects of the update event.
-func (AnnotationChangedPredicate) Update(e event.UpdateEvent) bool {
+// Update ignores unrelated metadata edits and status-only writes.
+func (p LifecycleChangedPredicate) Update(e event.UpdateEvent) bool {
 	if e.ObjectOld == nil || e.ObjectNew == nil {
 		return false
+	}
+
+	// Deletion starts with an UPDATE. Generation stays unchanged until
+	// finalizers are released, so waiting for a Delete event deadlocks.
+	if e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero() {
+		return true
+	}
+
+	// The cache now contains the finalizer. Resume immediately without
+	// issuing another read against stale state or scheduling a timer.
+	if p.finalizer != "" && slices.Contains(e.ObjectNew.GetFinalizers(), p.finalizer) && !slices.Contains(e.ObjectOld.GetFinalizers(), p.finalizer) {
+		return true
 	}
 
 	oldAnn := e.ObjectOld.GetAnnotations()
@@ -56,18 +55,11 @@ func (AnnotationChangedPredicate) Update(e event.UpdateEvent) bool {
 	return false
 }
 
-// DesiredStateChanged returns a composite predicate that triggers reconciliation
-// when the object's desired state has changed. It fires on:
-//   - spec changes (via GenerationChangedPredicate — generation is bumped by the
-//     API server on spec mutations)
-//   - Snowplane annotation changes (via AnnotationChangedPredicate — annotations
-//     like force-new, allow-dangerous-grant, abandon-on-delete do not bump generation)
-//
-// Status-only updates, label changes, and non-Snowplane annotation changes are
-// filtered out, preventing self-triggering loops and noise from external tools.
-func DesiredStateChanged() predicate.Predicate {
+// DesiredStateChanged filters status-only updates from the primary watch.
+// Pass an empty finalizer if registration continues in the same pass.
+func DesiredStateChanged(finalizer string) predicate.Predicate {
 	return predicate.Or(
 		predicate.GenerationChangedPredicate{},
-		AnnotationChangedPredicate{},
+		LifecycleChangedPredicate{finalizer: finalizer},
 	)
 }

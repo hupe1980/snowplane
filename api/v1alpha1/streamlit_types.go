@@ -18,6 +18,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.schemaName) || !self.schemaName.contains('.')",message="spec.schemaName must be a simple identifier, not a fully-qualified name; use spec.databaseName for the database part"
 // +kubebuilder:validation:XValidation:rule="!has(self.warehouseName) || !self.warehouseName.contains('.')",message="spec.warehouseName must be a simple identifier, not a fully-qualified name"
 // +kubebuilder:validation:XValidation:rule="(!has(self.warehouseRef) && !has(self.warehouseName)) || (has(self.warehouseRef) && !has(self.warehouseName)) || (!has(self.warehouseRef) && has(self.warehouseName))",message="at most one of spec.warehouseRef or spec.warehouseName may be set"
+// +kubebuilder:validation:XValidation:rule="has(oldSelf.from) == has(self.from) && (!has(self.from) || self.from == oldSelf.from)",message="spec.from is immutable because Snowflake copies files only at creation"
 type StreamlitSpec struct {
 	CommonSpec `json:",inline"`
 
@@ -50,17 +51,20 @@ type StreamlitSpec struct {
 	// +kubebuilder:validation:MaxLength=255
 	SchemaName *string `json:"schemaName,omitempty"`
 
-	// From specifies the stage path to copy source files from during creation.
-	// Used only at CREATE time; changes after creation have no effect.
+	// From is an internal named stage path such as @DB.SCHEMA.STAGE/app.
+	// Snowflake copies these files once. Changing the stage does not deploy updates.
+	// Omit to use Snowflake's default app. Immutable after creation.
 	// +optional
+	// +kubebuilder:validation:Pattern=`^@[^/?#~%:][^?#:]*$`
 	// +kubebuilder:validation:MaxLength=4096
 	From *string `json:"from,omitempty"`
 
-	// MainFile specifies the Streamlit entrypoint file.
-	// Defaults to 'streamlit_app.py' if not set.
+	// MainFile is the case-sensitive warehouse runtime entrypoint filename.
+	// It must be at the root of the source directory. Omitting it on update preserves the current file.
 	// +optional
+	// +kubebuilder:validation:Pattern=`^[^/\\:?#]+$`
 	// +kubebuilder:validation:MaxLength=1024
-	MainFile *string `json:"mainFile,omitempty" snowflake:"MAIN_FILE"`
+	MainFile *string `json:"mainFile,omitempty" snowflake:"MAIN_FILE,nounset"`
 
 	// WarehouseRef references a Warehouse CR.
 	// Mutually exclusive with WarehouseName.
@@ -84,9 +88,12 @@ type StreamlitSpec struct {
 	// +kubebuilder:validation:MaxLength=1024
 	Title *string `json:"title,omitempty" snowflake:"TITLE"`
 
-	// ExternalAccessIntegrations lists external access integrations for outbound network access.
+	// ExternalAccessIntegrations manages a set of simple, case-sensitive integration names.
+	// Removing a previously managed list requests UNSET. Bound secrets block that change.
 	// +optional
-	ExternalAccessIntegrations []string `json:"externalAccessIntegrations,omitempty"`
+	// +listType=set
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z_][A-Za-z0-9_$]{0,254}$`
+	ExternalAccessIntegrations []string `json:"externalAccessIntegrations,omitempty" snowflake:"EXTERNAL_ACCESS_INTEGRATIONS"`
 }
 
 // StreamlitShowOutput mirrors the SHOW STREAMLITS output stored in status.
@@ -115,15 +122,61 @@ type StreamlitShowOutput struct {
 	// QueryWarehouse is the warehouse used for queries.
 	QueryWarehouse string `json:"queryWarehouse,omitempty"`
 
-	// URLID is the unique URL identifier.
-	URLID string `json:"urlId,omitempty"`
-
 	// OwnerRoleType is the type of role that owns the Streamlit.
 	OwnerRoleType string `json:"ownerRoleType,omitempty"`
 }
 
-// StreamlitDescribeOutput mirrors the DESCRIBE STREAMLIT output stored in status.
+// StreamlitVersionState describes the evidence from the most recent DESCRIBE.
+// +kubebuilder:validation:Enum=VersionUnknown;LivePresent
+type StreamlitVersionState string
+
+const (
+	// StreamlitVersionUnknown includes unavailable or empty live metadata.
+	StreamlitVersionUnknown StreamlitVersionState = "VersionUnknown"
+	// StreamlitLivePresent means Snowflake reported a live file location.
+	StreamlitLivePresent StreamlitVersionState = "LivePresent"
+)
+
+// StreamlitRuntime is the observed runtime family or legacy source mode.
+// +kubebuilder:validation:Enum=Unknown;Warehouse;Container;LegacyRoot
+type StreamlitRuntime string
+
+const (
+	// StreamlitRuntimeUnknown indicates incomplete or unrecognized metadata.
+	StreamlitRuntimeUnknown StreamlitRuntime = "Unknown"
+	// StreamlitRuntimeWarehouse uses the per-viewer warehouse runtime.
+	StreamlitRuntimeWarehouse StreamlitRuntime = "Warehouse"
+	// StreamlitRuntimeContainer uses a shared container runtime.
+	StreamlitRuntimeContainer StreamlitRuntime = "Container"
+	// StreamlitRuntimeLegacyRoot identifies a legacy ROOT_LOCATION app.
+	StreamlitRuntimeLegacyRoot StreamlitRuntime = "LegacyRoot"
+)
+
+// StreamlitAccessState summarizes the integration and secret metadata returned by DESCRIBE.
+// +kubebuilder:validation:Enum=Unknown;NoneReported;IntegrationsOnly;SecretsPresent
+type StreamlitAccessState string
+
+// Only explicit, complete reports can establish that no secrets are bound.
+const (
+	StreamlitAccessUnknown      StreamlitAccessState = "Unknown"
+	StreamlitAccessNone         StreamlitAccessState = "NoneReported"
+	StreamlitAccessIntegrations StreamlitAccessState = "IntegrationsOnly"
+	StreamlitAccessSecrets      StreamlitAccessState = "SecretsPresent"
+)
+
+// StreamlitDescribeOutput contains selected metadata without file or source URIs.
 type StreamlitDescribeOutput struct {
+	// VersionState describes presence only. It cannot verify live contents or viewer access.
+	VersionState StreamlitVersionState `json:"versionState,omitempty"`
+
+	// Runtime reports the observed runtime family or legacy source mode.
+	Runtime StreamlitRuntime `json:"runtime,omitempty"`
+
+	// LastVersionGitCommitHash identifies the historical Git revision, when reported.
+	// Edits to the live files can diverge from this revision.
+	// +kubebuilder:validation:Pattern=`^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$`
+	LastVersionGitCommitHash string `json:"lastVersionGitCommitHash,omitempty"`
+
 	// Title is the display title.
 	Title string `json:"title,omitempty"`
 
@@ -139,8 +192,17 @@ type StreamlitDescribeOutput struct {
 	// Comment is the Streamlit description.
 	Comment string `json:"comment,omitempty"`
 
-	// ExternalAccessIntegrations lists the external access integrations.
-	ExternalAccessIntegrations string `json:"externalAccessIntegrations,omitempty"`
+	// ExternalAccessState summarizes reported network settings. Missing or ambiguous evidence is Unknown.
+	ExternalAccessState StreamlitAccessState `json:"externalAccessState,omitempty"`
+
+	// ExternalAccessIntegrations contains sorted, validated integration names. Secret names are never reported.
+	ExternalAccessIntegrations []string `json:"externalAccessIntegrations,omitempty"`
+}
+
+// AccessKnown is true only when integrations can be compared without changing secret bindings.
+func (d *StreamlitDescribeOutput) AccessKnown() bool {
+	return d != nil && ((d.ExternalAccessState == StreamlitAccessNone && len(d.ExternalAccessIntegrations) == 0) ||
+		(d.ExternalAccessState == StreamlitAccessIntegrations && len(d.ExternalAccessIntegrations) > 0))
 }
 
 // StreamlitStatus defines the observed state of a Streamlit.
@@ -156,10 +218,10 @@ type StreamlitStatus struct {
 	// WarehouseName is the resolved Snowflake warehouse name.
 	WarehouseName string `json:"warehouseName,omitempty"`
 
-	// ShowOutput contains the raw SHOW STREAMLITS output.
+	// ShowOutput contains selected SHOW STREAMLITS metadata.
 	ShowOutput *StreamlitShowOutput `json:"showOutput,omitempty"`
 
-	// DescribeOutput contains the DESCRIBE STREAMLIT output.
+	// DescribeOutput contains bounded version evidence and selected app metadata.
 	DescribeOutput *StreamlitDescribeOutput `json:"describeOutput,omitempty"`
 
 	// TrackedParameters tracks which optional spec fields have been actively SET.
@@ -170,6 +232,8 @@ type StreamlitStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:categories=snowplane,shortName=st
+// +kubebuilder:printcolumn:name="ACCESS",type=string,JSONPath=`.status.describeOutput.externalAccessState`,priority=1
+// +kubebuilder:printcolumn:name="VERSION",type=string,JSONPath=`.status.describeOutput.versionState`
 // +kubebuilder:printcolumn:name="READY",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="SYNCED",type=string,JSONPath=`.status.conditions[?(@.type=="Synced")].status`
 // +kubebuilder:printcolumn:name="SNOWFLAKE-NAME",type=string,JSONPath=`.spec.name`

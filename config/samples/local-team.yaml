@@ -1,0 +1,39 @@
+# One local provider and two paused targets. Supply a dedicated key and
+# review the account and object names before enabling either target.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: ProviderConfig
+metadata:
+  name: orders-local
+  namespace: orders-test
+spec:
+  account: example-test
+  user: SVC_DATA_OWNER
+  role: DATA_OWNER
+  authenticationType: KeyPair
+  credentials:
+    secretRef:
+      name: orders-credentials
+      key: privateKey
+---
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: Database
+metadata:
+  name: product
+  namespace: orders-test
+spec:
+  providerRef: {name: orders-local}
+  name: PRODUCT
+  paused: true
+  deletionPolicy: Orphan
+---
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: Schema
+metadata:
+  name: orders
+  namespace: orders-test
+spec:
+  providerRef: {name: orders-local}
+  databaseRef: {name: product}
+  name: ORDERS
+  paused: true
+  deletionPolicy: Orphan

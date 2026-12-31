@@ -18,7 +18,7 @@ func TestBuildCreatePrimaryConnectionSQL(t *testing.T) {
 		}
 		got, err := buildCreatePrimaryConnectionSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE CONNECTION IF NOT EXISTS "MY_CONN"`)
+		assert.Contains(t, got, `CREATE CONNECTION "MY_CONN"`)
 	})
 
 	t.Run("WithComment", func(t *testing.T) {
@@ -29,7 +29,7 @@ func TestBuildCreatePrimaryConnectionSQL(t *testing.T) {
 		}
 		got, err := buildCreatePrimaryConnectionSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE CONNECTION IF NOT EXISTS "MY_CONN"`)
+		assert.Contains(t, got, `CREATE CONNECTION "MY_CONN"`)
 		assert.Contains(t, got, "COMMENT = 'test connection'")
 	})
 

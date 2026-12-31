@@ -3,9 +3,7 @@ package providerconfig
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,17 +16,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/circuitbreaker"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
 	"github.com/hupe1980/snowplane/internal/controller/reconciler"
+	"github.com/hupe1980/snowplane/internal/controller/refresolver"
 	"github.com/hupe1980/snowplane/internal/metrics"
 	"github.com/hupe1980/snowplane/internal/provider"
 	"github.com/hupe1980/snowplane/internal/ratelimit"
+	"github.com/hupe1980/snowplane/internal/sharding"
 	"github.com/hupe1980/snowplane/internal/utils/conditions"
 	"github.com/hupe1980/snowplane/internal/utils/finalizers"
 )
@@ -51,8 +51,7 @@ type Reconciler struct {
 	circuitBreaker     *circuitbreaker.Breaker
 	pingFn             PingFunc
 	requeueOverride    time.Duration
-	snowflakeOpTimeout time.Duration   // 0 → defaultSnowflakeOpTimeout
-	allowedRoles       map[string]bool // uppercase role names; nil = all allowed
+	snowflakeOpTimeout time.Duration // 0 → defaultSnowflakeOpTimeout
 }
 
 // WithRequeueInterval overrides the default periodic-resync interval.
@@ -85,35 +84,22 @@ func (r *Reconciler) getSnowflakeOpTimeout() time.Duration {
 }
 
 // NewReconciler returns a new ProviderConfig reconciler.
-func NewReconciler(c client.Client, factory *clientfactory.ClientFactory, recorder record.EventRecorder, rl *ratelimit.Limiter, cb *circuitbreaker.Breaker, allowedRoles map[string]bool) *Reconciler {
+func NewReconciler(c client.Client, factory *clientfactory.ClientFactory, recorder record.EventRecorder, rl *ratelimit.Limiter, cb *circuitbreaker.Breaker) *Reconciler {
 	return &Reconciler{
 		client:         c,
 		factory:        factory,
 		recorder:       recorder,
 		rateLimiter:    rl,
 		circuitBreaker: cb,
-		allowedRoles:   allowedRoles,
 		pingFn: func(ctx context.Context, sfClient clientfactory.SnowflakeClient) error {
 			return sfClient.Ping(ctx)
 		},
 	}
 }
 
-// IsRoleAllowed checks whether the given Snowflake role is permitted by the
-// controller's allowlist. Comparison is case-insensitive (Snowflake unquoted
-// identifiers are case-insensitive). A nil or empty allowedRoles map means
-// all roles are permitted.
-func (r *Reconciler) IsRoleAllowed(role string) bool {
-	if len(r.allowedRoles) == 0 {
-		return true
-	}
-
-	return r.allowedRoles[strings.ToUpper(role)]
-}
-
 // providerRefIndex is the virtual field path used by the field indexer for
 // .spec.providerRef.name across all managed resource types.
-const providerRefIndex = ".spec.providerRef.name"
+const providerRefIndex = refresolver.ProviderRefIndex
 
 // secretRefIndex is the virtual field path used by the field indexer for
 // efficient Secret→ProviderConfig reverse lookups (R9-4).
@@ -231,6 +217,7 @@ func managedResourceTypes() []managedResourceEntry {
 		{proto: &snowplanev1alpha1.ExternalVolume{}, newList: func() client.ObjectList { return &snowplanev1alpha1.ExternalVolumeList{} }},
 		{proto: &snowplanev1alpha1.CortexSearchService{}, newList: func() client.ObjectList { return &snowplanev1alpha1.CortexSearchServiceList{} }},
 		{proto: &snowplanev1alpha1.GitRepository{}, newList: func() client.ObjectList { return &snowplanev1alpha1.GitRepositoryList{} }},
+		{proto: &snowplanev1alpha1.DBTProject{}, newList: func() client.ObjectList { return &snowplanev1alpha1.DBTProjectList{} }},
 		{proto: &snowplanev1alpha1.Streamlit{}, newList: func() client.ObjectList { return &snowplanev1alpha1.StreamlitList{} }},
 		{proto: &snowplanev1alpha1.Share{}, newList: func() client.ObjectList { return &snowplanev1alpha1.ShareList{} }},
 		{proto: &snowplanev1alpha1.ExternalFunction{}, newList: func() client.ObjectList { return &snowplanev1alpha1.ExternalFunctionList{} }},
@@ -276,35 +263,64 @@ func providerRefExtractor(o client.Object) []string {
 	return []string{ns + "/" + ref.Name}
 }
 
-// SetupWithManager sets up the reconciler with the Manager.
-func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent int) error {
-	// Register a field indexer for .spec.providerRef.name on every managed
-	// resource type so that isInUse can perform efficient lookups.
+// IndexProviderReferences registers the reverse lookups shared by the
+// ProviderConfig deletion guard and managed-resource dependency watches.
+func IndexProviderReferences(ctx context.Context, indexer client.FieldIndexer) error {
 	for _, entry := range managedResourceTypes() {
-		if err := mgr.GetFieldIndexer().IndexField(
-			context.Background(), entry.proto, providerRefIndex, providerRefExtractor,
-		); err != nil {
+		if err := indexer.IndexField(ctx, entry.proto, providerRefIndex, providerRefExtractor); err != nil {
 			return fmt.Errorf("creating field indexer for %T %s: %w", entry.proto, providerRefIndex, err)
 		}
 	}
+	return nil
+}
 
-	// Register a field indexer for Secret→ProviderConfig reverse lookups
-	// so mapSecretToProviderConfigs uses O(1) indexed queries (R9-4).
-	if err := mgr.GetFieldIndexer().IndexField(
-		context.Background(), &snowplanev1alpha1.ProviderConfig{}, secretRefIndex, secretRefExtractor,
-	); err != nil {
-		return fmt.Errorf("creating field indexer for ProviderConfig %s: %w", secretRefIndex, err)
+// SetupWithManager sets up the reconciler with the Manager.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent int, shard predicate.Predicate, watchSecrets bool) error {
+	if err := IndexProviderReferences(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return err
 	}
 
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&snowplanev1alpha1.ProviderConfig{}, builder.WithPredicates(reconciler.DesiredStateChanged())).
-		Watches(
-			&corev1.Secret{},
-			handler.EnqueueRequestsFromMapFunc(r.mapSecretToProviderConfigs),
-		).
+	bldr := ctrl.NewControllerManagedBy(mgr).
+		For(&snowplanev1alpha1.ProviderConfig{}, builder.WithPredicates(reconciler.DesiredStateChanged(""))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrent}).
-		Named("providerconfig").
-		Complete(r)
+		Named("providerconfig")
+
+	if watchSecrets {
+		if err := mgr.GetFieldIndexer().IndexField(
+			context.Background(), &snowplanev1alpha1.ProviderConfig{}, secretRefIndex, secretRefExtractor,
+		); err != nil {
+			return fmt.Errorf("creating field indexer for ProviderConfig %s: %w", secretRefIndex, err)
+		}
+		bldr.Watches(&corev1.Secret{}, refresolver.EnqueueByKey(r.mapSecretToProviderConfigs))
+	}
+
+	return bldr.Complete(r.routeRequests(shard))
+}
+
+// Every shard can cache a provider for its own managed resources. Only the
+// owner probes the account and writes status. Other shards invalidate local
+// clients on provider and credential changes, including deletion.
+func (r *Reconciler) routeRequests(shard predicate.Predicate) reconcile.Reconciler {
+	if shard == nil {
+		return r
+	}
+	return reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+		if sharding.OwnsRequest(shard, req) {
+			return r.Reconcile(ctx, req)
+		}
+		key := provider.ProviderCacheKey(req.Namespace, req.Name)
+		r.factory.Evict(key)
+		// Keep throttling in place across credential changes.
+		var pc snowplanev1alpha1.ProviderConfig
+		if err := r.client.Get(ctx, req.NamespacedName, &pc); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return reconcile.Result{}, err
+			}
+			r.rateLimiter.Evict(key)
+			r.circuitBreaker.Evict(key)
+		}
+		return reconcile.Result{}, nil
+	})
 }
 
 // mapSecretToProviderConfigs enqueues all ProviderConfig CRs that reference
@@ -388,93 +404,37 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		patchBase := pc.DeepCopy()
 		finalizers.Add(pc, finalizerName)
 
-		if err := r.client.Patch(ctx, pc, client.MergeFrom(patchBase)); err != nil {
+		if err := r.client.Patch(ctx, pc, client.MergeFromWithOptions(patchBase, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, fmt.Errorf("adding finalizer: %w", err)
 		}
-
 	}
 
-	// Enforce role allowlist: reject roles that are not in the operator's
-	// configured --allowed-roles set (M-4: ProviderConfig role escalation guard).
-	if pc.Spec.Role != "" && !r.IsRoleAllowed(pc.Spec.Role) {
-		msg := fmt.Sprintf("role %q is not in the allowed roles list", pc.Spec.Role)
-		conditions.SetNotReady(pc, snowplanev1alpha1.ReasonRoleNotAllowed, msg)
-		conditions.SetNotSynced(pc, snowplanev1alpha1.ReasonRoleNotAllowed, msg)
-		r.recorder.Event(pc, corev1.EventTypeWarning, snowplanev1alpha1.ReasonRoleNotAllowed, msg)
+	return r.verifyConnection(ctx, pc, cacheKey)
+}
 
-		metrics.SetProviderConfigHealthy(cacheKey, pc.Spec.Account, false)
-
-		r.bestEffortPatchStatus(ctx, pc)
-
-		// Return nil to avoid exponential backoff — the role won't change
-		// until the user updates the ProviderConfig spec or the operator
-		// restarts with a different --allowed-roles value. Periodic resync
-		// will re-evaluate.
+// verifyConnection keeps credentials and policy current even while waiting
+// for dependents to finish cleanup. A failed check never grants cleanup access.
+func (r *Reconciler) verifyConnection(ctx context.Context, pc *snowplanev1alpha1.ProviderConfig, cacheKey string) (ctrl.Result, error) {
+	role, err := r.factory.ResolveRole(pc.Spec.Role)
+	if err != nil {
+		r.connectionFailed(ctx, pc, cacheKey, snowplanev1alpha1.ReasonRoleNotAllowed, err.Error())
 		return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
 	}
 
-	// Resolve credentials: either from a Secret or from WIF (no Secret).
-	var secret *corev1.Secret
-
-	if pc.Spec.AuthenticationType == snowplanev1alpha1.AuthenticationTypeWorkloadIdentity {
-		// WorkloadIdentity: the gosnowflake driver reads the token file natively.
-		secret = nil
-	} else if pc.Spec.Credentials.SecretRef != nil {
-		secret = &corev1.Secret{}
-
-		secretNS := pc.Spec.Credentials.SecretRef.Namespace
-		if secretNS == "" {
-			secretNS = pc.Namespace
-		}
-
-		secretRef := types.NamespacedName{
-			Namespace: secretNS,
-			Name:      pc.Spec.Credentials.SecretRef.Name,
-		}
-
-		if err := r.client.Get(ctx, secretRef, secret); err != nil {
-			msg := fmt.Sprintf("credentials secret %q not found: %v", secretRef, err)
-			conditions.SetNotReady(pc, snowplanev1alpha1.ReasonSecretNotFound, msg)
-			conditions.SetNotSynced(pc, snowplanev1alpha1.ReasonSecretNotFound, msg)
-			r.recorder.Event(pc, corev1.EventTypeWarning, snowplanev1alpha1.ReasonSecretNotFound, msg)
-
-			r.factory.Evict(cacheKey)
-
-			r.bestEffortPatchStatus(ctx, pc)
-
-			return ctrl.Result{}, err
-		}
-	} else {
-		msg := "spec.credentials.secretRef is required"
-		conditions.SetNotReady(pc, snowplanev1alpha1.ReasonCredentialsError, msg)
-		conditions.SetNotSynced(pc, snowplanev1alpha1.ReasonCredentialsError, msg)
-		r.recorder.Event(pc, corev1.EventTypeWarning, snowplanev1alpha1.ReasonCredentialsError, msg)
-
-		r.factory.Evict(cacheKey)
-
-		r.bestEffortPatchStatus(ctx, pc)
-
-		return ctrl.Result{}, errors.New(msg)
-	}
-
-	// Build the Snowflake client config.
-	cfg, err := provider.BuildSnowflakeConfig(pc, secret)
+	cfg, credential, err := provider.LoadConfig(ctx, r.client, pc)
 	if err != nil {
-		conditions.SetNotReady(pc, snowplanev1alpha1.ReasonInvalidConfig, err.Error())
-		conditions.SetNotSynced(pc, snowplanev1alpha1.ReasonInvalidConfig, err.Error())
-		r.recorder.Event(pc, corev1.EventTypeWarning, snowplanev1alpha1.ReasonInvalidConfig, err.Error())
-
-		r.factory.Evict(cacheKey)
-
-		metrics.SetProviderConfigHealthy(cacheKey, pc.Spec.Account, false)
-
-		r.bestEffortPatchStatus(ctx, pc)
-
+		reason := snowplanev1alpha1.ReasonInvalidConfig
+		if apierrors.IsNotFound(err) {
+			reason = snowplanev1alpha1.ReasonSecretNotFound
+		}
+		r.connectionFailed(ctx, pc, cacheKey, reason, err.Error())
 		return ctrl.Result{}, err
 	}
+	defer cfg.ZeroizeCredentials()
+	cfg.Role = role
 
 	// Compute a hash of the config to detect changes.
-	hash := provider.ComputeHash(cfg)
+	hash := provider.ComputeHash(cfg, pc.UID, credential)
 
 	// Detect credential rotation: if the factory has a cached client with a
 	// different hash, credentials have changed since the last reconciliation.
@@ -483,14 +443,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	// Get or create a cached Snowflake client.
 	sfClient, err := r.factory.GetOrCreate(ctx, cacheKey, hash, cfg)
 	if err != nil {
-		conditions.SetNotReady(pc, snowplanev1alpha1.ReasonClientFailed, err.Error())
-		conditions.SetNotSynced(pc, snowplanev1alpha1.ReasonClientFailed, err.Error())
-		r.recorder.Event(pc, corev1.EventTypeWarning, snowplanev1alpha1.ReasonClientFailed, err.Error())
-
-		metrics.SetProviderConfigHealthy(cacheKey, pc.Spec.Account, false)
-
-		r.bestEffortPatchStatus(ctx, pc)
-
+		r.connectionFailed(ctx, pc, cacheKey, snowplanev1alpha1.ReasonClientFailed, err.Error())
 		return ctrl.Result{}, err
 	}
 
@@ -501,38 +454,53 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if err := metrics.ObserveSnowflakeOp("providerconfig", "ping", func() error {
 		return r.pingFn(pingCtx, sfClient)
 	}); err != nil {
-		msg := fmt.Sprintf("failed to ping Snowflake: %v", err)
-		conditions.SetNotReady(pc, snowplanev1alpha1.ReasonPingFailed, msg)
-		conditions.SetNotSynced(pc, snowplanev1alpha1.ReasonPingFailed, msg)
-		r.recorder.Event(pc, corev1.EventTypeWarning, snowplanev1alpha1.ReasonPingFailed, msg)
-
-		r.factory.Evict(cacheKey)
-
-		metrics.SetProviderConfigHealthy(cacheKey, pc.Spec.Account, false)
-
-		r.bestEffortPatchStatus(ctx, pc)
-
+		r.connectionFailed(ctx, pc, cacheKey, snowplanev1alpha1.ReasonPingFailed, fmt.Sprintf("failed to ping Snowflake: %v", err))
 		return ctrl.Result{}, err
 	}
 
-	// Success.
-	conditions.SetReady(pc, "Snowflake connection verified")
-	conditions.SetSynced(pc, "Reconciliation complete")
+	identity, err := provider.VerifiedIdentity(pingCtx, sfClient, pc)
+	if err != nil {
+		r.connectionFailed(ctx, pc, cacheKey, snowplanev1alpha1.ReasonPingFailed, err.Error())
+		return ctrl.Result{}, err
+	}
+	pc.Status.Identity = identity
+	pc.Status.CredentialVersion = credential.Version()
 	pc.Status.ObservedGeneration = pc.Generation
-
 	metrics.SetProviderConfigHealthy(cacheKey, pc.Spec.Account, true)
-
 	if credentialsRotated {
-		r.recorder.Event(pc, corev1.EventTypeNormal, snowplanev1alpha1.ReasonCredentialsRotated, "Credentials rotated, reconnecting")
+		r.recorder.Event(pc, corev1.EventTypeNormal, snowplanev1alpha1.ReasonCredentialsRotated, "Credentials rotated, reconnected")
 	}
 
-	r.recorder.Event(pc, corev1.EventTypeNormal, snowplanev1alpha1.ReasonAvailable, "Snowflake connection verified")
+	interval := r.getRequeueInterval()
+	if !pc.DeletionTimestamp.IsZero() {
+		msg := fmt.Sprintf("ProviderConfig %q is still referenced. Only cleanup of deleting resources is allowed", pc.Name)
+		conditions.SetNotReady(pc, snowplanev1alpha1.ReasonInUse, msg)
+		conditions.SetNotSynced(pc, snowplanev1alpha1.ReasonInUse, msg)
+		r.recorder.Event(pc, corev1.EventTypeWarning, snowplanev1alpha1.ReasonInUse, msg)
+		interval = min(interval, 30*time.Second)
+	} else {
+		conditions.SetReady(pc, "Snowflake connection verified")
+		conditions.SetSynced(pc, "Reconciliation complete")
+		r.recorder.Event(pc, corev1.EventTypeNormal, snowplanev1alpha1.ReasonAvailable, "Snowflake connection verified")
+	}
 
 	if err := r.patchStatus(ctx, pc); err != nil {
 		return ctrl.Result{}, err
 	}
+	return ctrl.Result{RequeueAfter: interval}, nil
+}
 
-	return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
+func (r *Reconciler) connectionFailed(ctx context.Context, pc *snowplanev1alpha1.ProviderConfig, cacheKey, reason, msg string) {
+	conditions.SetNotReady(pc, reason, msg)
+	conditions.SetNotSynced(pc, reason, msg)
+	r.recorder.Event(pc, corev1.EventTypeWarning, reason, msg)
+	// Failed builds are never cached. A newer configuration may already
+	// have invalidated this build and published its own client.
+	if reason != snowplanev1alpha1.ReasonClientFailed {
+		r.factory.Evict(cacheKey)
+	}
+	metrics.SetProviderConfigHealthy(cacheKey, pc.Spec.Account, false)
+	r.bestEffortPatchStatus(ctx, pc)
 }
 
 // patchStatus uses Server-Side Apply (SSA) to update the status subresource.
@@ -579,19 +547,13 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, pc *snowplanev1alpha1.
 	}
 
 	if inUse {
-		msg := fmt.Sprintf("ProviderConfig %q is still referenced by managed resources; cannot delete", pc.Name)
-		logger.Info(msg)
-		r.recorder.Event(pc, corev1.EventTypeWarning, snowplanev1alpha1.ReasonInUse, msg)
-		conditions.SetNotReady(pc, snowplanev1alpha1.ReasonInUse, msg)
-		r.bestEffortPatchStatus(ctx, pc)
-
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+		return r.verifyConnection(ctx, pc, cacheKey)
 	}
 
 	// Safe to delete — remove finalizer.
 	patchBase := pc.DeepCopy()
 	finalizers.Remove(pc, finalizerName)
-	if err := r.client.Patch(ctx, pc, client.MergeFrom(patchBase)); err != nil {
+	if err := r.client.Patch(ctx, pc, client.MergeFromWithOptions(patchBase, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
 	}
 
@@ -618,22 +580,10 @@ func (r *Reconciler) isInUse(ctx context.Context, namespace, providerName string
 			return false, err
 		}
 
-		if listLen(list) > 0 {
+		if meta.LenList(list) > 0 {
 			return true, nil
 		}
 	}
 
 	return false, nil
-}
-
-// listLen returns the number of items in an ObjectList using the generic
-// meta.ExtractList helper.  This avoids a type switch that silently returns 0
-// when new resource types are added without updating the switch.
-func listLen(list client.ObjectList) int {
-	items, err := meta.ExtractList(list)
-	if err != nil {
-		return 0
-	}
-
-	return len(items)
 }

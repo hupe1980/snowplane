@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: NetworkRule
 metadata:
   name: office-ingress-rule
+  namespace: snowplane-system
 spec:
   providerRef:
     name: default

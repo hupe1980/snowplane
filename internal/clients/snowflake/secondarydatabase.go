@@ -97,7 +97,7 @@ func NewSecondaryDatabaseClient(c SQLExecutor) *SecondaryDatabaseClient {
 func buildCreateSecondaryDatabaseSQL(opts CreateSecondaryDatabaseOptions) (string, error) {
 	var b sqlbuilder.Builder
 
-	fmt.Fprintf(&b.Builder, "CREATE DATABASE IF NOT EXISTS %s AS REPLICA OF %s",
+	fmt.Fprintf(&b.Builder, "CREATE DATABASE %s AS REPLICA OF %s",
 		opts.Name.FullyQualifiedName(), opts.AsReplicaOf)
 
 	b.SetInt32("DATA_RETENTION_TIME_IN_DAYS", opts.DataRetentionTimeInDays)

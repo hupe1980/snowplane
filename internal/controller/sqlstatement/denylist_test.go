@@ -152,7 +152,6 @@ func TestStatementDenylist_NoFalsePositive_Substring(t *testing.T) {
 func TestParseStatementDenylist_DefaultRecommended(t *testing.T) {
 	t.Parallel()
 
-	// The recommended default denylist from the FINDINGS.md
 	dl, err := ParseStatementDenylist("DROP DATABASE, DROP SCHEMA, ALTER USER")
 	require.NoError(t, err)
 	assert.Equal(t, 3, dl.Len())

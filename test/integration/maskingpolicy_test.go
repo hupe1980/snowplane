@@ -18,9 +18,8 @@ import (
 func TestMaskingPolicy_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"mp-db", "MP_DB", "mp-schema", "MP_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -51,7 +50,7 @@ func TestMaskingPolicy_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.MaskingPolicy{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.MaskingPolicy{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -74,9 +73,8 @@ func TestMaskingPolicy_CreateLifecycle(t *testing.T) {
 func TestMaskingPolicy_DeleteWithOrphanPolicy(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"mp-orphan-db", "MP_ORPHAN_DB", "mp-orphan-schema", "MP_ORPHAN_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -121,7 +119,7 @@ func TestMaskingPolicy_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.MaskingPolicy{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.MaskingPolicy{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

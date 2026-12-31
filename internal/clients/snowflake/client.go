@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
@@ -18,7 +19,7 @@ import (
 	"log/slog"
 	"time"
 
-	gosnowflake "github.com/snowflakedb/gosnowflake"
+	gosnowflake "github.com/snowflakedb/gosnowflake/v2"
 	"golang.org/x/crypto/pbkdf2"
 )
 
@@ -219,6 +220,7 @@ var _ SQLExecutor = (*Client)(nil)
 // When conn is set (via WithRole), all queries run on that pinned connection
 // instead of the pool — this guarantees the session role is consistent.
 type Client struct {
+	sessions    *sessionConnector
 	db          *sql.DB
 	conn        *sql.Conn // non-nil for scoped (pinned) clients
 	account     string
@@ -233,8 +235,8 @@ func NewClient(cfg Config) (*Client, error) {
 	// Zeroize credential bytes once the DSN has been constructed (or on error).
 	defer cfg.ZeroizeCredentials()
 
-	if len(cfg.Password) == 0 && len(cfg.PrivateKey) == 0 && cfg.TokenFilePath == "" {
-		return nil, fmt.Errorf("either Password, PrivateKey, or TokenFilePath must be provided")
+	if len(cfg.Password) == 0 && len(cfg.PrivateKey) == 0 && cfg.TokenFilePath == "" && cfg.WorkloadIdentityProvider == "" {
+		return nil, fmt.Errorf("provide a password, private key or workload identity")
 	}
 
 	sfConfig := &gosnowflake.Config{
@@ -267,9 +269,9 @@ func NewClient(cfg Config) (*Client, error) {
 
 		sfConfig.Authenticator = gosnowflake.AuthTypeJwt
 		sfConfig.PrivateKey = key
-	case cfg.TokenFilePath != "":
-		// Native WIF: the driver reads the token file on each new connection
-		// and handles the attestation/exchange with Snowflake automatically.
+	case cfg.WorkloadIdentityProvider != "" || cfg.TokenFilePath != "":
+		// The driver selects the provider-specific attestation. Only
+		// OIDC reads the projected token on each new connection.
 		sfConfig.Authenticator = gosnowflake.AuthTypeWorkloadIdentityFederation
 		sfConfig.TokenFilePath = cfg.TokenFilePath
 		sfConfig.WorkloadIdentityProvider = cfg.WorkloadIdentityProvider
@@ -285,17 +287,20 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("building DSN: %w", err)
 	}
 
-	db, err := sql.Open("snowflake", dsn)
+	connector, err := (gosnowflake.SnowflakeDriver{}).OpenConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
+	sessions := &sessionConnector{Connector: connector, role: cfg.Role}
+	db := sql.OpenDB(sessions)
 	db.SetMaxOpenConns(cfg.maxOpenConns())
 	db.SetMaxIdleConns(cfg.maxIdleConns())
 	db.SetConnMaxLifetime(cfg.connMaxLifetime())
 	db.SetConnMaxIdleTime(cfg.connMaxIdleTime())
 
 	client := &Client{
+		sessions:    sessions,
 		db:          db,
 		account:     cfg.Account,
 		pingTimeout: cfg.pingTimeout(),
@@ -438,10 +443,8 @@ func (c *Client) WithRole(ctx context.Context, role string) (*Client, func(conte
 	}
 
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("USE ROLE %s", quoteIdentifier(role))); err != nil {
-		if closeErr := conn.Close(); closeErr != nil {
-			slog.Debug("error returning connection to pool after role switch failure", "error", closeErr)
-		}
-
+		// A timeout may leave the server on the requested role.
+		discardRoleConnection(conn)
 		return nil, nil, fmt.Errorf("%w: %w", ErrRoleSwitchFailed, err)
 	}
 
@@ -462,7 +465,9 @@ func (c *Client) WithRole(ctx context.Context, role string) (*Client, func(conte
 
 		// Restore the original role so the pooled connection is returned in a clean state.
 		if _, err := conn.ExecContext(cleanupCtx, fmt.Sprintf("USE ROLE %s", quoteIdentifier(originalRole))); err != nil {
-			slog.Debug("error restoring role on pooled connection", "role", originalRole, "error", err)
+			slog.Warn("discarding Snowflake connection after role restoration failed")
+			discardRoleConnection(conn)
+			return
 		}
 
 		if err := conn.Close(); err != nil {
@@ -471,6 +476,14 @@ func (c *Client) WithRole(ctx context.Context, role string) (*Client, func(conte
 	}
 
 	return scoped, cleanup, nil
+}
+
+// A plain Conn.Close would return this session to the pool. Signal
+// ErrBadConn through Raw so database/sql retires the physical connection.
+func discardRoleConnection(conn *sql.Conn) {
+	if err := conn.Raw(func(any) error { return driver.ErrBadConn }); !errors.Is(err, driver.ErrBadConn) && !errors.Is(err, sql.ErrConnDone) {
+		slog.Warn("failed to discard Snowflake connection with uncertain role")
+	}
 }
 
 // ASN.1 OIDs for PKCS#8 encrypted private key decryption (PBES2/PBKDF2/AES-CBC).
@@ -652,4 +665,20 @@ func parsePrivateKey(pemData []byte, passphrase []byte) (*rsa.PrivateKey, error)
 	}
 
 	return key, nil
+}
+
+// IsolatedSession keeps arbitrary SQL from changing the state of a pooled session.
+// The physical connection is retired even on cancellation or a failed role change.
+func (c *Client) IsolatedSession(ctx context.Context, role string) (*Client, func(context.Context), error) {
+	conn, err := c.db.Conn(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if role != "" {
+		if _, err := conn.ExecContext(ctx, "USE ROLE "+quoteIdentifier(role)); err != nil {
+			discardRoleConnection(conn)
+			return nil, nil, ErrRoleSwitchFailed
+		}
+	}
+	return &Client{db: c.db, conn: conn, account: c.account, pingTimeout: c.pingTimeout}, func(context.Context) { discardRoleConnection(conn) }, nil
 }

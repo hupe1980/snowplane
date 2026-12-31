@@ -11,6 +11,6 @@ spec:
   databaseRef:
     name: analytics-db
   comment: "Staging area for analytics pipelines"
-  useRole: SYSADMIN
+  useRole: DATA_ADMIN
   providerRef:
     name: default

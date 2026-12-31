@@ -279,7 +279,7 @@ func TestBuildCreateSQL_MinimalOptions(t *testing.T) {
 		Name: NewAccountObjectIdentifier("MY_DB"),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, `CREATE DATABASE IF NOT EXISTS "MY_DB"`, sql)
+	assert.Equal(t, `CREATE DATABASE "MY_DB"`, sql)
 }
 
 func TestBuildCreateSQL_Transient(t *testing.T) {
@@ -290,7 +290,7 @@ func TestBuildCreateSQL_Transient(t *testing.T) {
 		Transient: true,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, `CREATE TRANSIENT DATABASE IF NOT EXISTS "TMP"`, sql)
+	assert.Equal(t, `CREATE TRANSIENT DATABASE "TMP"`, sql)
 }
 
 func TestBuildCreateSQL_AllOptions(t *testing.T) {
@@ -313,7 +313,7 @@ func TestBuildCreateSQL_AllOptions(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	expected := `CREATE TRANSIENT DATABASE IF NOT EXISTS "FULL_DB"` +
+	expected := `CREATE TRANSIENT DATABASE "FULL_DB"` +
 		` COMMENT = 'my comment'` +
 		` DATA_RETENTION_TIME_IN_DAYS = 7` +
 		` MAX_DATA_EXTENSION_TIME_IN_DAYS = 14` +
@@ -336,7 +336,7 @@ func TestBuildCreateSQL_SpecialCharactersInComment(t *testing.T) {
 		Comment: ptr("it's a 'test'"),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, `CREATE DATABASE IF NOT EXISTS "DB" COMMENT = 'it''s a ''test'''`, sql)
+	assert.Equal(t, `CREATE DATABASE "DB" COMMENT = 'it''s a ''test'''`, sql)
 }
 
 func TestBuildCreateSQL_CreateOrAlter(t *testing.T) {

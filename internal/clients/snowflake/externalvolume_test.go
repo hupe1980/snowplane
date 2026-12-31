@@ -28,7 +28,7 @@ func TestBuildCreateExternalVolumeSQL(t *testing.T) {
 
 		got, err := buildCreateExternalVolumeSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE EXTERNAL VOLUME IF NOT EXISTS "MY_EV"`)
+		assert.Contains(t, got, `CREATE EXTERNAL VOLUME "MY_EV"`)
 		assert.Contains(t, got, "STORAGE_LOCATIONS = (")
 		assert.Contains(t, got, "NAME = 'my-s3-loc'")
 		assert.Contains(t, got, "STORAGE_PROVIDER = 'S3'")

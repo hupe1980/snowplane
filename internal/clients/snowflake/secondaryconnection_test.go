@@ -18,7 +18,7 @@ func TestBuildCreateSecondaryConnectionSQL(t *testing.T) {
 		}
 		got, err := buildCreateSecondaryConnectionSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE CONNECTION IF NOT EXISTS "MY_REPLICA"`)
+		assert.Contains(t, got, `CREATE CONNECTION "MY_REPLICA"`)
 		assert.Contains(t, got, `AS REPLICA OF "myorg"."primary_account"."MY_CONN"`)
 	})
 

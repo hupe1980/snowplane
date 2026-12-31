@@ -5,10 +5,7 @@ import (
 	"fmt"
 
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
@@ -185,71 +182,17 @@ func newGrantPrivilegesToAccountRoleAdapter(c sigs.Client, recorder record.Event
 			return nil
 		},
 
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			grant := &snowplanev1alpha1.GrantPrivilegesToAccountRole{}
-
-			// AccountRole indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(ctx, grant, argIndexAccountRoleRef,
-				func(o sigs.Object) []string {
-					g, ok := o.(*snowplanev1alpha1.GrantPrivilegesToAccountRole)
-					if !ok || g.Spec.AccountRoleRef == nil {
-						return nil
-					}
-					return []string{g.Spec.AccountRoleRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", argIndexAccountRoleRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.AccountRole{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.GrantPrivilegesToAccountRoleList{} },
-					argIndexAccountRoleRef, "listing account role grants for account role watch")),
-			)
-
-			// Database indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(ctx, grant, argIndexDatabaseRef,
-				func(o sigs.Object) []string {
-					g, ok := o.(*snowplanev1alpha1.GrantPrivilegesToAccountRole)
-					if !ok {
-						return nil
-					}
-					return extractDatabaseRefsFromOn(&g.Spec.On)
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", argIndexDatabaseRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.GrantPrivilegesToAccountRoleList{} },
-					argIndexDatabaseRef, "listing account role grants for database watch")),
-			)
-
-			// Schema indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(ctx, grant, argIndexSchemaRef,
-				func(o sigs.Object) []string {
-					g, ok := o.(*snowplanev1alpha1.GrantPrivilegesToAccountRole)
-					if !ok {
-						return nil
-					}
-					return extractSchemaRefsFromOn(&g.Spec.On)
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", argIndexSchemaRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Schema{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.GrantPrivilegesToAccountRoleList{} },
-					argIndexSchemaRef, "listing account role grants for schema watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.Watch(&snowplanev1alpha1.GrantPrivilegesToAccountRole{}, &snowplanev1alpha1.GrantPrivilegesToAccountRoleList{},
+			refresolver.On(&snowplanev1alpha1.AccountRole{}, argIndexAccountRoleRef, func(o *snowplanev1alpha1.GrantPrivilegesToAccountRole) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.AccountRoleRef)
+			}),
+			refresolver.On(&snowplanev1alpha1.Database{}, argIndexDatabaseRef, func(o *snowplanev1alpha1.GrantPrivilegesToAccountRole) []string {
+				return extractDatabaseRefs(o.Namespace, o.Spec.On.Schema, o.Spec.On.SchemaObject)
+			}),
+			refresolver.On(&snowplanev1alpha1.Schema{}, argIndexSchemaRef, func(o *snowplanev1alpha1.GrantPrivilegesToAccountRole) []string {
+				return extractSchemaRefs(o.Namespace, o.Spec.On.Schema, o.Spec.On.SchemaObject)
+			}),
+		),
 	}
 }
 
@@ -393,71 +336,17 @@ func newGrantPrivilegesToDatabaseRoleAdapter(c sigs.Client, recorder record.Even
 			return nil
 		},
 
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			grant := &snowplanev1alpha1.GrantPrivilegesToDatabaseRole{}
-
-			// DatabaseRole indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(ctx, grant, drgIndexDatabaseRoleRef,
-				func(o sigs.Object) []string {
-					g, ok := o.(*snowplanev1alpha1.GrantPrivilegesToDatabaseRole)
-					if !ok || g.Spec.DatabaseRoleRef == nil {
-						return nil
-					}
-					return []string{g.Spec.DatabaseRoleRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", drgIndexDatabaseRoleRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.DatabaseRole{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.GrantPrivilegesToDatabaseRoleList{} },
-					drgIndexDatabaseRoleRef, "listing database role grants for database role watch")),
-			)
-
-			// Database indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(ctx, grant, drgIndexDatabaseRef,
-				func(o sigs.Object) []string {
-					g, ok := o.(*snowplanev1alpha1.GrantPrivilegesToDatabaseRole)
-					if !ok {
-						return nil
-					}
-					return extractDatabaseRefsFromDBRoleOn(&g.Spec.On)
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", drgIndexDatabaseRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.GrantPrivilegesToDatabaseRoleList{} },
-					drgIndexDatabaseRef, "listing database role grants for database watch")),
-			)
-
-			// Schema indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(ctx, grant, drgIndexSchemaRef,
-				func(o sigs.Object) []string {
-					g, ok := o.(*snowplanev1alpha1.GrantPrivilegesToDatabaseRole)
-					if !ok {
-						return nil
-					}
-					return extractSchemaRefsFromDBRoleOn(&g.Spec.On)
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", drgIndexSchemaRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Schema{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.GrantPrivilegesToDatabaseRoleList{} },
-					drgIndexSchemaRef, "listing database role grants for schema watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.Watch(&snowplanev1alpha1.GrantPrivilegesToDatabaseRole{}, &snowplanev1alpha1.GrantPrivilegesToDatabaseRoleList{},
+			refresolver.On(&snowplanev1alpha1.DatabaseRole{}, drgIndexDatabaseRoleRef, func(o *snowplanev1alpha1.GrantPrivilegesToDatabaseRole) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.DatabaseRoleRef)
+			}),
+			refresolver.On(&snowplanev1alpha1.Database{}, drgIndexDatabaseRef, func(o *snowplanev1alpha1.GrantPrivilegesToDatabaseRole) []string {
+				return extractDatabaseRefs(o.Namespace, o.Spec.On.Schema, o.Spec.On.SchemaObject)
+			}),
+			refresolver.On(&snowplanev1alpha1.Schema{}, drgIndexSchemaRef, func(o *snowplanev1alpha1.GrantPrivilegesToDatabaseRole) []string {
+				return extractSchemaRefs(o.Namespace, o.Spec.On.Schema, o.Spec.On.SchemaObject)
+			}),
+		),
 	}
 }
 

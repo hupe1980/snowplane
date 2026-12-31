@@ -1,18 +1,5 @@
-// Package sqlstatement implements the reconciler for SQLStatement resources.
-//
-// SQLStatement is a non-standard resource: instead of mapping to a single
-// Snowflake DDL object, it executes user-provided SQL verbatim. The reconciler
-// adapts this to the generic framework by packing the observe/revert/execute
-// SQL into the identifier, which the Observe/Drop closures read back:
-//
-//   - Observe: runs spec.observe SQL and checks observeExpect expectations.
-//   - Create: runs spec.execute SQL and records the execute hash.
-//   - Alter: no-op (execute changes are detected as immutable field violations,
-//     triggering force-new semantics — the user deletes and recreates the CR).
-//   - Drop: runs spec.revert SQL (when set).
-//
-// The controller is gated behind --enable-sql-statement due to the inherent
-// risks of arbitrary SQL execution.
+// Package sqlstatement maps observation, execution and optional reversal to
+// the shared lifecycle. Arbitrary SQL requires an explicit controller opt-in.
 package sqlstatement
 
 import (
@@ -61,6 +48,9 @@ type ServiceFactory func(ctx context.Context, sfClient SnowflakeClient, useRole 
 // successful execution, preventing the infinite re-execute loop that
 // would otherwise occur.
 type sqlStatementIdentifier struct {
+	denylist     *StatementDenylist
+	revertErr    error
+	executeSQL   string
 	name         string
 	namespace    string // needed for audit metrics
 	observeSQL   string
@@ -69,11 +59,28 @@ type sqlStatementIdentifier struct {
 	executeHash  string // from status — non-empty after first successful execute
 }
 
+// CheckWrite evaluates the policy before recording an in-flight operation.
+// A local refusal has no external effects and can be retried after a policy change.
+func (id sqlStatementIdentifier) CheckWrite(deleting bool) error {
+	action, statement := "execute", id.executeSQL
+	if deleting {
+		if id.revertErr != nil {
+			return id.revertErr
+		}
+		action, statement = "revert", id.revertSQL
+	}
+	if err := id.denylist.Check(statement); err != nil {
+		metrics.RecordSQLStatementDenied(id.namespace, action)
+		return err
+	}
+	return nil
+}
+
 func (id sqlStatementIdentifier) FullyQualifiedName() string { return id.name }
 func (id sqlStatementIdentifier) String() string             { return id.name }
 
 // noopAlterOptions implements reconciler.AlterOptions for SQLStatement.
-// SQLStatement does not support ALTER — execute changes trigger force-new.
+// SQLStatement does not support ALTER — execute is immutable.
 type noopAlterOptions struct{}
 
 func (o *noopAlterOptions) HasChanges() bool { return false }
@@ -83,10 +90,17 @@ func (o *noopAlterOptions) HasChanges() bool { return false }
 // before they are executed against Snowflake (H1 hardening).
 func NewReconciler(c client.Client, factory *clientfactory.ClientFactory, recorder record.EventRecorder, rl *ratelimit.Limiter, denylist *StatementDenylist) *reconciler.GenericReconciler[*snowplanev1alpha1.SQLStatement, Service, *sqlstmtclient.Observation] {
 	return NewReconcilerWithServiceFactory(c, factory, recorder, rl, denylist,
-		reconciler.MakeServiceFactory(func(exec snowflake.SQLExecutor) Service {
-			return sqlstmtclient.NewClient(exec)
-		}),
-	)
+		func(ctx context.Context, c clientfactory.SnowflakeClient, role string) (Service, func(context.Context), error) {
+			conn, ok := c.(*snowflake.Client)
+			if !ok {
+				return nil, nil, fmt.Errorf("SQLStatement requires an isolated physical session")
+			}
+			scoped, cleanup, err := conn.IsolatedSession(ctx, role)
+			if err != nil {
+				return nil, nil, err
+			}
+			return sqlstmtclient.NewClient(scoped), cleanup, nil
+		})
 }
 
 // NewReconcilerWithServiceFactory is like NewReconciler but lets the caller
@@ -117,6 +131,12 @@ func newAdapter(sf ServiceFactory, denylist *StatementDenylist) *reconciler.Base
 			var observeSQL string
 			if obj.Spec.Observe != nil {
 				observeSQL = *obj.Spec.Observe
+				if obj.DeletionTimestamp == nil {
+					if err := denylist.Check(observeSQL); err != nil {
+						metrics.RecordSQLStatementDenied(obj.Namespace, "observe")
+						return nil, err
+					}
+				}
 			}
 
 			var revertSQL string
@@ -125,6 +145,8 @@ func newAdapter(sf ServiceFactory, denylist *StatementDenylist) *reconciler.Base
 			}
 
 			return sqlStatementIdentifier{
+				revertErr: obj.Spec.ValidateRevert(),
+				denylist:  denylist, executeSQL: obj.Spec.Execute,
 				name:         obj.Name,
 				namespace:    obj.Namespace,
 				observeSQL:   observeSQL,
@@ -139,15 +161,7 @@ func newAdapter(sf ServiceFactory, denylist *StatementDenylist) *reconciler.Base
 			sid := id.(sqlStatementIdentifier)
 
 			if sid.observeSQL == "" {
-				// No observe query — cannot determine existence via SQL.
-				// Use the executeHash from status to decide:
-				// - Empty hash → never executed → Exists: false → enters create path.
-				// - Non-empty hash → already executed → Exists: true → enters update path.
-				//
-				// Without this check, the reconciler enters reconcileCreate on every
-				// loop (ObserveFn would always return Exists:false), re-executing the
-				// SQL every ~5 seconds — an infinite re-execute loop that corrupts
-				// state for non-idempotent statements (INSERT, GRANT ON ALL, etc.).
+				// Without a query, only an acknowledged execution establishes existence.
 				alreadyExecuted := sid.executeHash != ""
 
 				return &reconciler.Observation[*sqlstmtclient.Observation]{
@@ -172,17 +186,11 @@ func newAdapter(sf ServiceFactory, denylist *StatementDenylist) *reconciler.Base
 
 		// Create runs the execute SQL and records the hash.
 		CreateFn: func(ctx context.Context, svc Service, obj *snowplanev1alpha1.SQLStatement, _ reconciler.Identifier) error {
-			// H1: Check execute SQL against statement denylist.
-			if err := denylist.Check(obj.Spec.Execute); err != nil {
-				metrics.RecordSQLStatementDenied(obj.Namespace, "execute")
-				return snowflake.NewTerminalError(err)
-			}
-
 			if err := svc.Execute(ctx, obj.Spec.Execute); err != nil {
 				return err
 			}
 
-			// H1: Audit trail for arbitrary SQL execution.
+			// Audit trail for arbitrary SQL execution.
 			metrics.RecordSQLStatementExecution(obj.Namespace, "execute")
 
 			// Record the execute hash so we can detect changes.
@@ -204,17 +212,11 @@ func newAdapter(sf ServiceFactory, denylist *StatementDenylist) *reconciler.Base
 				return nil
 			}
 
-			// H1: Check revert SQL against statement denylist.
-			if err := denylist.Check(sid.revertSQL); err != nil {
-				metrics.RecordSQLStatementDenied(sid.namespace, "revert")
-				return snowflake.NewTerminalError(err)
-			}
-
 			if err := svc.Revert(ctx, sid.revertSQL); err != nil {
 				return err
 			}
 
-			// H1: Audit trail for revert SQL execution.
+			// Audit trail for revert SQL execution.
 			metrics.RecordSQLStatementExecution(sid.namespace, "revert")
 
 			return nil
@@ -253,16 +255,12 @@ func newAdapter(sf ServiceFactory, denylist *StatementDenylist) *reconciler.Base
 }
 
 // validateImmutableFields checks that execute SQL hasn't changed since
-// the resource was created. Changes require the force-new annotation.
+// the resource was created. Changes require a replacement resource.
 func validateImmutableFields(_ context.Context, obj *snowplanev1alpha1.SQLStatement) error {
-	if reconciler.ShouldSkipImmutableValidation(obj) {
-		return nil
-	}
-
 	if obj.Status.ExecuteHash != "" {
 		currentHash := sqlstmtclient.HashSQL(obj.Spec.Execute)
 		if currentHash != obj.Status.ExecuteHash {
-			return fmt.Errorf("spec.execute is immutable after execution (use the snowplane.hupe1980.github.io/force-new annotation to delete and recreate)")
+			return fmt.Errorf("spec.execute is immutable after execution (replace the resource to change SQL)")
 		}
 	}
 

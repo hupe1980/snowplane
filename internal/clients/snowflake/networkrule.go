@@ -31,7 +31,7 @@ type CreateNetworkRuleOptions struct {
 	Comment   *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER NETWORK RULE instead of
-	// CREATE NETWORK RULE IF NOT EXISTS.
+	// CREATE NETWORK RULE.
 	UseCreateOrAlter bool
 }
 
@@ -225,7 +225,7 @@ func (nr *NetworkRuleClient) ShowByID(ctx context.Context, name SchemaObjectIden
 	}
 	defer closeRows(rows)
 
-	return scanNetworkRuleShowOutput(rows, name.Name())
+	return scanNetworkRuleShowOutput(rows, name)
 }
 
 // Describe runs DESCRIBE NETWORK RULE and returns key-value pairs.
@@ -273,8 +273,8 @@ func (nr *NetworkRuleClient) Observe(ctx context.Context, name SchemaObjectIdent
 }
 
 // scanNetworkRuleShowOutput scans SHOW NETWORK RULES results for a matching row.
-func scanNetworkRuleShowOutput(rows *sql.Rows, name string) (*v1alpha1.NetworkRuleShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.NetworkRuleShowOutput, error) {
+func scanNetworkRuleShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.NetworkRuleShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.NetworkRuleShowOutput, error) {
 		return &v1alpha1.NetworkRuleShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

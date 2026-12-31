@@ -24,7 +24,7 @@ type CreateSequenceOptions struct {
 	Name SchemaObjectIdentifier
 
 	// UseCreateOrAlter emits CREATE OR ALTER SEQUENCE instead of
-	// CREATE SEQUENCE IF NOT EXISTS.
+	// CREATE SEQUENCE.
 	UseCreateOrAlter bool
 
 	// Start is the initial value. Immutable after creation.
@@ -245,7 +245,7 @@ func (sc *SequenceClient) ShowByID(ctx context.Context, name SchemaObjectIdentif
 	}
 	defer closeRows(rows)
 
-	return scanSequenceShowOutput(rows, name.Name())
+	return scanSequenceShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a SequenceObservation.
@@ -266,8 +266,8 @@ func (sc *SequenceClient) Observe(ctx context.Context, name SchemaObjectIdentifi
 }
 
 // scanSequenceShowOutput scans SHOW SEQUENCES results for a matching row.
-func scanSequenceShowOutput(rows *sql.Rows, name string) (*v1alpha1.SequenceShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.SequenceShowOutput, error) {
+func scanSequenceShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.SequenceShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.SequenceShowOutput, error) {
 		return &v1alpha1.SequenceShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

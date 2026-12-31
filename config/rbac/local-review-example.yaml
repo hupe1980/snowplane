@@ -1,0 +1,15 @@
+# Bind to a dedicated reviewer in a single namespace. Adjust all names together.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orders-local-review
+  namespace: orders-test
+rules:
+  - apiGroups: ["snowplane.hupe1980.github.io"]
+    resources: ["schemas"]
+    resourceNames: ["orders"]
+    verbs: ["get"]
+  - apiGroups: ["snowplane.hupe1980.github.io"]
+    resources: ["providerconfigs"]
+    resourceNames: ["orders-local"]
+    verbs: ["get"]

@@ -7,7 +7,6 @@ import (
 )
 
 // lateInitialize fills nil spec fields from the observed Snowflake state.
-// Only called during adoption (adoptionPolicy=adopt, first reconcile).
 // Ref fields (WarehouseRef, etc.) are excluded.
 func lateInitialize(obj *snowplanev1alpha1.Alert, obs *reconciler.Observation[*snowflake.AlertObservation]) bool {
 	detail := obs.Detail
@@ -19,7 +18,7 @@ func lateInitialize(obj *snowplanev1alpha1.Alert, obs *reconciler.Observation[*s
 
 	var modified bool
 
-	if reconciler.LateInitNonZero(&obj.Spec.WarehouseName, s.Warehouse) {
+	if obj.Spec.WarehouseRef == nil && reconciler.LateInitNonZero(&obj.Spec.WarehouseName, s.Warehouse) {
 		modified = true
 	}
 

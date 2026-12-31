@@ -20,7 +20,7 @@ func TestBuildCreateInternalStageSQL(t *testing.T) {
 
 		got, err := buildCreateInternalStageSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE STAGE IF NOT EXISTS "DB"."SCHEMA"."MY_STAGE"`)
+		assert.Contains(t, got, `CREATE STAGE "DB"."SCHEMA"."MY_STAGE"`)
 		assert.Contains(t, got, "COMMENT")
 	})
 

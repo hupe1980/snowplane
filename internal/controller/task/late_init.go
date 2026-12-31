@@ -7,7 +7,6 @@ import (
 )
 
 // lateInitialize fills nil spec fields from the observed Snowflake state.
-// Only called during adoption (adoptionPolicy=adopt, first reconcile).
 // Ref fields (WarehouseRef, ErrorIntegrationRef, etc.) are excluded — they
 // are K8s references, not Snowflake values.
 func lateInitialize(obj *snowplanev1alpha1.Task, obs *reconciler.Observation[*snowflake.TaskObservation]) bool {
@@ -32,7 +31,7 @@ func lateInitialize(obj *snowplanev1alpha1.Task, obs *reconciler.Observation[*sn
 		modified = true
 	}
 
-	if reconciler.LateInitNonZero(&obj.Spec.ErrorIntegrationName, s.ErrorIntegration) {
+	if obj.Spec.ErrorIntegrationRef == nil && reconciler.LateInitNonZero(&obj.Spec.ErrorIntegrationName, s.ErrorIntegration) {
 		modified = true
 	}
 
@@ -40,7 +39,7 @@ func lateInitialize(obj *snowplanev1alpha1.Task, obs *reconciler.Observation[*sn
 		modified = true
 	}
 
-	if reconciler.LateInitNonZero(&obj.Spec.WarehouseName, s.Warehouse) {
+	if obj.Spec.WarehouseRef == nil && obj.Spec.UserTaskManagedInitialWarehouseSize == nil && reconciler.LateInitNonZero(&obj.Spec.WarehouseName, s.Warehouse) {
 		modified = true
 	}
 
@@ -74,20 +73,22 @@ func lateInitialize(obj *snowplanev1alpha1.Task, obs *reconciler.Observation[*sn
 			modified = true
 		}
 
-		if reconciler.LateInitPtr(&obj.Spec.TargetCompletionInterval, p.TargetCompletionInterval) {
-			modified = true
-		}
+		if obj.Spec.WarehouseName == nil && obj.Spec.WarehouseRef == nil {
+			if reconciler.LateInitPtr(&obj.Spec.TargetCompletionInterval, p.TargetCompletionInterval) {
+				modified = true
+			}
 
-		if reconciler.LateInitPtr(&obj.Spec.UserTaskManagedInitialWarehouseSize, p.UserTaskManagedInitialWarehouseSize) {
-			modified = true
-		}
+			if reconciler.LateInitPtr(&obj.Spec.UserTaskManagedInitialWarehouseSize, p.UserTaskManagedInitialWarehouseSize) {
+				modified = true
+			}
 
-		if reconciler.LateInitPtr(&obj.Spec.ServerlessTaskMinStatementSize, p.ServerlessTaskMinStatementSize) {
-			modified = true
-		}
+			if reconciler.LateInitPtr(&obj.Spec.ServerlessTaskMinStatementSize, p.ServerlessTaskMinStatementSize) {
+				modified = true
+			}
 
-		if reconciler.LateInitPtr(&obj.Spec.ServerlessTaskMaxStatementSize, p.ServerlessTaskMaxStatementSize) {
-			modified = true
+			if reconciler.LateInitPtr(&obj.Spec.ServerlessTaskMaxStatementSize, p.ServerlessTaskMaxStatementSize) {
+				modified = true
+			}
 		}
 
 		if p.LogLevel != "" && obj.Spec.LogLevel == nil {

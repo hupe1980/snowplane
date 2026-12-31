@@ -1,19 +1,12 @@
 # kro ResourceGraphDefinitions
 
-Ready-to-use [kro](https://kro.run) compositions for Snowplane. Each file is a `kubectl apply`-ready ResourceGraphDefinition (RGD) that bundles multiple Snowplane CRDs into a single, self-service custom API.
+These [kro](https://kro.run) examples compose Snowplane resources into project-level APIs. Review the generated resources, target namespace and deletion policies before deploying a graph. A graph may create billable resources or grant access.
 
 ## Prerequisites
 
-1. **Snowplane** operator running with a valid `ProviderConfig`
-2. **kro** installed in your cluster:
+Install kro with collection support, the Snowplane CRDs and the controller. Create a ready ProviderConfig called `default` in the namespace that owns the graph instance.
 
-```bash
-helm install kro oci://registry.k8s.io/kro/charts/kro \
-  --namespace kro-system \
-  --create-namespace
-```
-
-## Available Compositions
+## Compositions
 
 | RGD | Custom Kind | Resources Created | Key Feature |
 |:----|:------------|:------------------|:------------|
@@ -22,16 +15,16 @@ helm install kro oci://registry.k8s.io/kro/charts/kro \
 | [data-pipeline.yaml](data-pipeline.yaml) | `SnowflakePipeline` | Table, StreamOnTable, Task | Conditional resources |
 | [rbac-stack.yaml](rbac-stack.yaml) | `SnowflakeRBAC` | AccountRole, N × GrantPrivilegesToAccountRole, AccountRoleAssignment | `forEach` grants |
 
-## Quick Start
+## Create a project
 
 ```bash
-# 1. Install all RGDs
-kubectl apply -f kro/
+# Install one definition and wait for Active status
+kubectl apply -f kro/snowflake-project.yaml
 
-# 2. Verify they are Active
-kubectl get rgd -owide
+# Verify the definition
+kubectl get resourcegraphdefinitions -o wide
 
-# 3. Create an instance (example: project)
+# Create a sandbox instance
 cat <<EOF | kubectl apply -f -
 apiVersion: kro.run/v1alpha1
 kind: SnowflakeProject
@@ -40,28 +33,16 @@ metadata:
   namespace: data-team
 spec:
   name: analytics
-  environment: prod
-  warehouseSize: MEDIUM
+  environment: dev
+  warehouseSize: XSMALL
+  providerRef:
+    name: default
 EOF
 
-# 4. Watch all resources come up
+# Check each child resource
 kubectl get databases,schemas,warehouses,accountroles,grantprivilegestoaccountroles -n data-team
-
-# 5. Clean up — deletes all managed resources in correct order
-kubectl delete snowflakeproject analytics -n data-team
 ```
 
-## Customisation
+The examples retain Snowflake objects and grants by default. Review child deletion policies and wait for finalizers before removing the provider.
 
-These RGDs are designed as starting points. Fork and adapt them for your organisation:
-
-- **Add resources** — append entries to `spec.resources` (e.g., add a MaskingPolicy to the tagged table)
-- **Change defaults** — modify `| default=` values in `spec.schema`
-- **Add fields** — extend the schema to expose more Snowplane spec fields
-- **Restrict scope** — remove resources you don't need
-
-See the [kro documentation](https://kro.run/docs/overview) for the full RGD authoring guide.
-
-## Documentation
-
-Full walkthrough with architecture diagrams: [docs/kro.md](../docs/kro.md)
+See [kro compositions](../site/content/kro.md) for deployment and recovery guidance.

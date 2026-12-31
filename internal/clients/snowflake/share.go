@@ -89,7 +89,7 @@ func (c *ShareClient) ShowByID(ctx context.Context, name AccountObjectIdentifier
 func (c *ShareClient) Observe(ctx context.Context, name AccountObjectIdentifier) (*ShareObservation, error) {
 	show, err := c.ShowByID(ctx, name)
 	if err != nil {
-		if IsObjectNotFound(err) || IsObjectNotExistOrNotAuthorized(err) {
+		if IsObjectNotFound(err) {
 			return &ShareObservation{Exists: false}, nil
 		}
 

@@ -12,30 +12,29 @@ metadata:
   annotations:
     cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "snowplane.fullname" . }}-webhook-cert
   {{- end }}
-spec:
-  webhooks:
-    - name: ownership.snowplane.hupe1980.github.io
-      admissionReviewVersions: ["v1"]
-      sideEffects: None
-      matchPolicy: Equivalent
-      failurePolicy: {{ .Values.webhook.failurePolicy }}
-      timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
-      clientConfig:
-        service:
-          name: {{ include "snowplane.fullname" . }}-webhook
-          namespace: {{ .Release.Namespace }}
-          path: /validate-ownership
-        {{- if and (not .Values.webhook.certManager.enabled) .Values.webhook.caBundle }}
-        caBundle: {{ .Values.webhook.caBundle }}
-        {{- end }}
-      {{- if .Values.webhook.namespaceSelector }}
-      namespaceSelector:
-        {{- toYaml .Values.webhook.namespaceSelector | nindent 8 }}
+webhooks:
+  - name: ownership.snowplane.hupe1980.github.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    matchPolicy: Equivalent
+    failurePolicy: {{ .Values.webhook.failurePolicy }}
+    timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+    clientConfig:
+      service:
+        name: {{ include "snowplane.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-ownership
+      {{- if and (not .Values.webhook.certManager.enabled) .Values.webhook.caBundle }}
+      caBundle: {{ .Values.webhook.caBundle }}
       {{- end }}
-      rules:
-        - apiGroups: ["snowplane.hupe1980.github.io"]
-          apiVersions: ["v1alpha1"]
-          operations: ["CREATE", "UPDATE"]
-          resources: ["*"]
-          scope: "Namespaced"
+    {{- if .Values.webhook.namespaceSelector }}
+    namespaceSelector:
+      {{- toYaml .Values.webhook.namespaceSelector | nindent 8 }}
+    {{- end }}
+    rules:
+      - apiGroups: ["snowplane.hupe1980.github.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["*"]
+        scope: "Namespaced"
 {{- end }}

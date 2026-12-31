@@ -26,7 +26,7 @@ func TestBuildCreateTaskSQL(t *testing.T) {
 		}
 		got, err := buildCreateTaskSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE TASK IF NOT EXISTS "MY_DB"."MY_SCHEMA"."MY_TASK" WAREHOUSE = "MY_WH" SCHEDULE = '5 MINUTE' AS SELECT 1`, got)
+		assert.Equal(t, `CREATE TASK "MY_DB"."MY_SCHEMA"."MY_TASK" WAREHOUSE = "MY_WH" SCHEDULE = '5 MINUTE' AS SELECT 1`, got)
 	})
 
 	t.Run("CreateOrAlter", func(t *testing.T) {

@@ -85,7 +85,7 @@ func TestDatabase_CreateLifecycle(t *testing.T) {
 	}, defaultTimeout, defaultInterval, "database should be cleaned up")
 }
 
-func TestDatabase_UpdateTriggersAlter(t *testing.T) {
+func TestDatabase_UpdateVerifiedFields(t *testing.T) {
 	resetMocks()
 
 	dbName := "test-update-alter"
@@ -107,15 +107,18 @@ func TestDatabase_UpdateTriggersAlter(t *testing.T) {
 
 		return &snowflake.DatabaseObservation{Exists: false}, nil
 	})
-
-	// Database supports CREATE OR ALTER, so updates go through the Create
-	// mock (CREATE OR ALTER) rather than the Alter mock.
 	dbMockSvc.SetCreate(func(_ context.Context, opts snowflake.CreateDatabaseOptions) error {
 		created.Store(true)
 		if opts.Comment != nil {
 			curComment.Store(*opts.Comment)
 		}
 
+		return nil
+	})
+	dbMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterDatabaseOptions) error {
+		if opts.Comment != nil {
+			curComment.Store(*opts.Comment)
+		}
 		return nil
 	})
 
@@ -141,9 +144,6 @@ func TestDatabase_UpdateTriggersAlter(t *testing.T) {
 	newComment := "updated comment"
 	current.Spec.Comment = &newComment
 	require.NoError(t, k8sClient.Update(ctx, &current))
-
-	// CREATE OR ALTER is the default for Database, so the Create mock
-	// handles the update. Verify the status reflects the new comment.
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 		if err := k8sClient.Get(ctx, key, &obj); err != nil {
@@ -161,7 +161,7 @@ func TestDatabase_UpdateTriggersAlter(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -218,7 +218,7 @@ func TestDatabase_DeleteWithOrphanPolicy(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
@@ -275,7 +275,7 @@ func TestDatabase_FinalizerAddedOnCreate(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -301,15 +301,18 @@ func TestDatabase_DriftDetection(t *testing.T) {
 
 		return &snowflake.DatabaseObservation{Exists: false}, nil
 	})
-
-	// Database supports CREATE OR ALTER, so drift correction goes through
-	// the Create mock rather than the Alter mock.
 	dbMockSvc.SetCreate(func(_ context.Context, opts snowflake.CreateDatabaseOptions) error {
 		created.Store(true)
 		if opts.Comment != nil {
 			curComment.Store(*opts.Comment)
 		}
 
+		return nil
+	})
+	dbMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterDatabaseOptions) error {
+		if opts.Comment != nil {
+			curComment.Store(*opts.Comment)
+		}
 		return nil
 	})
 
@@ -330,9 +333,6 @@ func TestDatabase_DriftDetection(t *testing.T) {
 	}, defaultTimeout, defaultInterval)
 
 	curComment.Store("externally changed")
-
-	// Database supports CREATE OR ALTER, so drift correction goes through
-	// the Create mock (CREATE OR ALTER) rather than the Alter mock.
 	// Verify the comment is restored to the desired spec value.
 	require.Eventually(t, func() bool {
 		return curComment.Load().(string) == "original drift comment"
@@ -347,7 +347,7 @@ func TestDatabase_DriftDetection(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -423,7 +423,7 @@ func TestDatabase_ImmutableFieldRejection(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -472,7 +472,7 @@ func TestDatabase_ObservedGenerationUpdated(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -493,6 +493,8 @@ func TestDatabase_TrackedParametersTracking(t *testing.T) {
 		if created.Load() {
 			obs := databaseObservation(sfName, curComment.Load().(string), "SYSADMIN")
 
+			obs.Parameters.DataRetentionTimeInDays = ptr(int32(7))
+			obs.ShowOutput.RetentionTime = 7
 			return obs, nil
 		}
 
@@ -541,7 +543,7 @@ func TestDatabase_TrackedParametersTracking(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -616,7 +618,7 @@ func TestDatabase_StatusSubresourcePatch(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -669,7 +671,7 @@ func TestDatabase_Adoption_FailIfExists(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &cleanup))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.Database{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.Database{})
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -699,8 +701,8 @@ func TestDatabase_Adoption_AdoptSuccess(t *testing.T) {
 
 		return conditions.IsTrue(&obj, snowplanev1alpha1.TypeReady) &&
 			conditions.IsTrue(&obj, snowplanev1alpha1.TypeSynced) &&
-			obj.Annotations[snowplanev1alpha1.AnnotationLateInitialized] == "true"
-	}, defaultTimeout, defaultInterval, "adopted database should become Ready with LateInitialized")
+			obj.Status.Binding != nil && obj.Status.Binding.Origin == "Adopt"
+	}, defaultTimeout, defaultInterval, "adopted database should become Ready with verified adoption")
 
 	var result snowplanev1alpha1.Database
 	require.NoError(t, k8sClient.Get(ctx, key, &result))
@@ -713,8 +715,9 @@ func TestDatabase_Adoption_AdoptSuccess(t *testing.T) {
 	assert.Equal(t, result.Generation, result.Status.ObservedGeneration)
 	assert.False(t, conditions.IsTerminal(&result), "should NOT be terminal")
 
-	// Verify LateInitialized annotation.
-	assert.Equal(t, "true", result.Annotations[snowplanev1alpha1.AnnotationLateInitialized])
+	// Adoption preserves omitted fields.
+	assert.Nil(t, result.Spec.Comment)
+	assert.Empty(t, result.Annotations[snowplanev1alpha1.AnnotationLateInitialized])
 
 	// Cleanup.
 	dbMockSvc.SetDrop(func(_ context.Context, _ snowflake.AccountObjectIdentifier) error { return nil })
@@ -722,7 +725,7 @@ func TestDatabase_Adoption_AdoptSuccess(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &result))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.Database{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.Database{})
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -769,16 +772,15 @@ func TestDatabase_Adoption_ExplicitFailIfExists(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &cleanup))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.Database{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.Database{})
 	}, defaultTimeout, defaultInterval)
 }
 
 // ---------------------------------------------------------------------------
-// Annotation Toggle Tests — verifies both CREATE OR ALTER (default) and
-// traditional ALTER (opt-out via annotation) paths.
+// Exercise both explicit full definitions and default targeted updates.
 // ---------------------------------------------------------------------------
 
-func TestDatabase_UpdateUsesCreateOrAlterByDefault(t *testing.T) {
+func TestDatabase_UpdateNeverUpsertsWhenEnabled(t *testing.T) {
 	resetMocks()
 
 	dbName := "test-coa-default"
@@ -810,18 +812,18 @@ func TestDatabase_UpdateUsesCreateOrAlterByDefault(t *testing.T) {
 
 		return nil
 	})
-
-	// Alter should NOT be called when CREATE OR ALTER is enabled (default).
-	dbMockSvc.SetAlter(func(_ context.Context, _ snowflake.AlterDatabaseOptions) error {
-		t.Error("ALTER should not be called when CREATE OR ALTER is the default")
-
+	dbMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterDatabaseOptions) error {
+		if opts.Comment != nil {
+			curComment.Store(*opts.Comment)
+		}
 		return nil
 	})
 
 	db := newTestDatabase(dbName, sfName)
 	initComment := "coa default initial"
 	db.Spec.Comment = &initComment
-	// No annotation set — CREATE OR ALTER is the default for Database.
+	useFullDefinition := true
+	db.Spec.ManagementPolicies.CreateOrAlter = &useFullDefinition
 	require.NoError(t, k8sClient.Create(ctx, db))
 
 	key := types.NamespacedName{Name: dbName, Namespace: testNamespace}
@@ -844,8 +846,6 @@ func TestDatabase_UpdateUsesCreateOrAlterByDefault(t *testing.T) {
 	newComment := "coa default updated"
 	current.Spec.Comment = &newComment
 	require.NoError(t, k8sClient.Update(ctx, &current))
-
-	// Wait for CREATE OR ALTER to process the update via Create mock.
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 		if err := k8sClient.Get(ctx, key, &obj); err != nil {
@@ -853,10 +853,8 @@ func TestDatabase_UpdateUsesCreateOrAlterByDefault(t *testing.T) {
 		}
 
 		return obj.Status.ShowOutput != nil && obj.Status.ShowOutput.Comment == "coa default updated"
-	}, defaultTimeout, defaultInterval, "status should reflect updated comment via CREATE OR ALTER")
-
-	// Create should have been called at least twice (initial + update).
-	assert.GreaterOrEqual(t, createCalls.Load(), int32(2), "Create should be called for both initial and update (CREATE OR ALTER)")
+	}, defaultTimeout, defaultInterval, "status should reflect updated comment after targeted ALTER")
+	assert.Equal(t, int32(1), createCalls.Load(), "A managed update must not issue a second create")
 
 	// Cleanup.
 	dbMockSvc.SetDrop(func(_ context.Context, _ snowflake.AccountObjectIdentifier) error { return nil })
@@ -865,11 +863,11 @@ func TestDatabase_UpdateUsesCreateOrAlterByDefault(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
-func TestDatabase_UpdateUsesAlterWhenAnnotationDisabled(t *testing.T) {
+func TestDatabase_UpdateUsesAlterByDefault(t *testing.T) {
 	resetMocks()
 
 	dbName := "test-coa-disabled"
@@ -901,7 +899,7 @@ func TestDatabase_UpdateUsesAlterWhenAnnotationDisabled(t *testing.T) {
 		return nil
 	})
 
-	// Alter SHOULD be called when CREATE OR ALTER is disabled via annotation.
+	// Alter SHOULD be called when createOrAlter is omitted.
 	dbMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterDatabaseOptions) error {
 		if opts.Comment != nil {
 			curComment.Store(*opts.Comment)
@@ -914,10 +912,6 @@ func TestDatabase_UpdateUsesAlterWhenAnnotationDisabled(t *testing.T) {
 	db := newTestDatabase(dbName, sfName)
 	initComment := "coa disabled initial"
 	db.Spec.Comment = &initComment
-
-	// Explicitly disable CREATE OR ALTER via spec field.
-	f := false
-	db.Spec.ManagementPolicies.CreateOrAlter = &f
 
 	require.NoError(t, k8sClient.Create(ctx, db))
 
@@ -960,6 +954,6 @@ func TestDatabase_UpdateUsesAlterWhenAnnotationDisabled(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }

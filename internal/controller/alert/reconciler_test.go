@@ -289,6 +289,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, alert, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, alert, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myalert", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -321,6 +322,7 @@ func TestReconcile_UpdateCommentChanged(t *testing.T) {
 
 	r := newTestReconciler(mock, alert, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, alert, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myalert", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -356,6 +358,7 @@ func TestReconcile_UpdateConditionChanged(t *testing.T) {
 
 	r := newTestReconciler(mock, alert, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, alert, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myalert", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -391,6 +394,7 @@ func TestReconcile_UpdateActionChanged(t *testing.T) {
 
 	r := newTestReconciler(mock, alert, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, alert, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myalert", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -416,7 +420,9 @@ func TestReconcile_Delete(t *testing.T) {
 	dropCalled := false
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.SchemaObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.AlertObservation, error) {
+			return &snowflake.AlertObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.SchemaObjectIdentifier) error {
 			dropCalled = true
 			return nil
 		},
@@ -424,6 +430,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, alert, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, alert, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myalert", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -456,6 +463,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, alert, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, alert, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myalert", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -473,13 +481,16 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 	alert.DeletionTimestamp = &now
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.SchemaObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.AlertObservation, error) {
+			return &snowflake.AlertObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.SchemaObjectIdentifier) error {
 			return fmt.Errorf("drop failed")
 		},
 	}
 
 	r := newTestReconciler(mock, alert, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, alert, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myalert", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -516,6 +527,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 
 	// Immutable field violations are terminal — reconciler returns nil error
 	// but sets NotReady condition.
+	testutil.BindManaged(t, r.Client, alert, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myalert", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

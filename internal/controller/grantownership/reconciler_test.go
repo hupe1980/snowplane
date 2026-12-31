@@ -288,6 +288,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, g, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, g, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mygo", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -339,7 +340,9 @@ func TestReconcile_Delete(t *testing.T) {
 	var dropCalled bool
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.GrantOwnershipIdentifier) error {
+		observeFn: func(context.Context, snowflake.GrantOwnershipIdentifier) (*snowflake.GrantOwnershipObservation, error) {
+			return &snowflake.GrantOwnershipObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.GrantOwnershipIdentifier) error {
 			dropCalled = true
 			return nil
 		},
@@ -347,6 +350,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, g, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, g, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mygo", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -377,6 +381,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, g, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, g, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mygo", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -392,13 +397,16 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 	g.DeletionTimestamp = &now
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.GrantOwnershipIdentifier) error {
+		observeFn: func(context.Context, snowflake.GrantOwnershipIdentifier) (*snowflake.GrantOwnershipObservation, error) {
+			return &snowflake.GrantOwnershipObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.GrantOwnershipIdentifier) error {
 			return fmt.Errorf("drop failed")
 		},
 	}
 
 	r := newTestReconciler(mock, g, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, g, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mygo", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -428,6 +436,7 @@ func TestReconcile_ImmutableGrantee(t *testing.T) {
 
 	r := newTestReconciler(mock, g, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, g, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mygo", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

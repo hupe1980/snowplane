@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
@@ -37,20 +38,20 @@ func BuildSnowflakeConfig(pc *snowplanev1alpha1.ProviderConfig, secret *corev1.S
 
 	switch pc.Spec.AuthenticationType {
 	case snowplanev1alpha1.AuthenticationTypeWorkloadIdentity:
-		// Native WIF: pass the token file path to the gosnowflake driver.
-		// The driver reads the token on each new connection and handles
-		// the OIDC/AWS/GCP/Azure attestation exchange automatically.
+		// Only the OIDC attestation reads a projected token. Cloud-native
+		// providers use their respective credential chains instead.
 		if pc.Spec.WorkloadIdentity == nil {
 			return snowflake.Config{}, fmt.Errorf("spec.workloadIdentity is required for WorkloadIdentity authentication")
 		}
 
-		tokenPath := pc.Spec.WorkloadIdentity.GetTokenFilePath()
-		if err := ValidateTokenFilePath(tokenPath); err != nil {
-			return snowflake.Config{}, fmt.Errorf("invalid token file path: %w", err)
+		wif := pc.Spec.WorkloadIdentity
+		cfg.WorkloadIdentityProvider = string(wif.GetProvider())
+		if wif.GetProvider() == snowplanev1alpha1.WIFProviderOIDC {
+			cfg.TokenFilePath = wif.GetTokenFilePath()
+			if err := ValidateTokenFilePath(cfg.TokenFilePath); err != nil {
+				return snowflake.Config{}, fmt.Errorf("invalid token file path: %w", err)
+			}
 		}
-
-		cfg.TokenFilePath = tokenPath
-		cfg.WorkloadIdentityProvider = string(pc.Spec.WorkloadIdentity.GetProvider())
 
 		return cfg, nil
 
@@ -77,11 +78,6 @@ func BuildSnowflakeConfig(pc *snowplanev1alpha1.ProviderConfig, secret *corev1.S
 
 		switch pc.Spec.AuthenticationType {
 		case snowplanev1alpha1.AuthenticationTypeKeyPair:
-			// Copy Secret data into owned slices so BuildSnowflakeConfig does
-			// not alias the informer-cached Secret.Data backing array. The
-			// caller (or NewClient) will zeroize these after use.
-			cfg.PrivateKey = append([]byte(nil), data...)
-
 			// Optionally read the passphrase for encrypted PKCS#8 keys.
 			// The passphrase must be in the same Secret, referenced by key name.
 			if ppKey := pc.Spec.Credentials.PassphraseKey; ppKey != "" {
@@ -94,6 +90,8 @@ func BuildSnowflakeConfig(pc *snowplanev1alpha1.ProviderConfig, secret *corev1.S
 
 				cfg.Passphrase = append([]byte(nil), ppData...)
 			}
+			// Copy only after validation. The caller clears the private copy.
+			cfg.PrivateKey = append([]byte(nil), data...)
 		case snowplanev1alpha1.AuthenticationTypeUsernamePassword:
 			cfg.Password = append([]byte(nil), data...)
 		case snowplanev1alpha1.AuthenticationTypeWorkloadIdentity:
@@ -145,15 +143,21 @@ func ValidateTokenFilePath(path string) error {
 	return fmt.Errorf("tokenFilePath %q is not under an allowed prefix %v", path, AllowedTokenPathPrefixes)
 }
 
-// ComputeHash returns a deterministic hex digest of the relevant config fields.
+// ComputeHash isolates provider and Secret replacements, even with identical
+// credentials. A metadata-only edit does not force a new connection.
 // Uses null byte separators so "ab"+"cd" != "abc"+"d".
 // For WorkloadIdentity, the hash includes the token file path and provider
 // (not the token itself, which changes on every kubelet refresh).
-func ComputeHash(cfg snowflake.Config) string {
+func ComputeHash(cfg snowflake.Config, providerUID types.UID, credential *CredentialRevision) string {
+	var credentialUID types.UID
+	if credential != nil {
+		credentialUID = credential.uid
+	}
 	h := sha256.New()
 
 	// String fields.
 	for _, v := range []string{
+		string(providerUID), string(credentialUID),
 		cfg.Account,
 		cfg.User,
 		cfg.Region,

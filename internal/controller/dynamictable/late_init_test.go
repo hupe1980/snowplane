@@ -28,8 +28,9 @@ func newDynamicTable() *snowplanev1alpha1.DynamicTable {
 }
 
 func TestLateInitialize(t *testing.T) {
-	t.Run("fills all nil fields from observation", func(t *testing.T) {
+	t.Run("fills mutable defaults and preserves the warehouse reference", func(t *testing.T) {
 		obj := newDynamicTable()
+		obj.Spec.WarehouseRef = &snowplanev1alpha1.ObjectReference{Name: "warehouse"}
 		obs := &reconciler.Observation[*snowflake.DynamicTableObservation]{
 			Exists: true,
 			Detail: &snowflake.DynamicTableObservation{
@@ -45,8 +46,8 @@ func TestLateInitialize(t *testing.T) {
 		assert.True(t, modified)
 
 		assert.Equal(t, "dt comment", *obj.Spec.Comment)
-		assert.Equal(t, "COMPUTE_WH", *obj.Spec.WarehouseName)
-		assert.Equal(t, snowplanev1alpha1.DynamicTableRefreshMode("INCREMENTAL"), *obj.Spec.RefreshMode)
+		assert.Nil(t, obj.Spec.WarehouseName)
+		assert.Nil(t, obj.Spec.RefreshMode)
 	})
 
 	t.Run("does not overwrite existing spec fields", func(t *testing.T) {
@@ -65,7 +66,7 @@ func TestLateInitialize(t *testing.T) {
 		}
 
 		modified := lateInitialize(obj, obs)
-		assert.True(t, modified) // Warehouse and RefreshMode set
+		assert.True(t, modified)
 
 		assert.Equal(t, "user comment", *obj.Spec.Comment)
 		assert.Equal(t, "WH", *obj.Spec.WarehouseName)

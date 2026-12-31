@@ -46,7 +46,7 @@ type CreateProcedureOptions struct {
 	Comment                    *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER PROCEDURE instead of
-	// CREATE PROCEDURE IF NOT EXISTS.
+	// CREATE PROCEDURE.
 	UseCreateOrAlter bool
 }
 
@@ -313,7 +313,7 @@ func (p *ProcedureClient) ShowByID(ctx context.Context, name SchemaObjectIdentif
 	}
 	defer closeRows(rows)
 
-	return scanProcedureShowOutput(rows, name.Name(), argTypes)
+	return scanProcedureShowOutput(rows, name, argTypes)
 }
 
 // Observe combines ShowByID into a ProcedureObservation.
@@ -333,102 +333,19 @@ func (p *ProcedureClient) Observe(ctx context.Context, name SchemaObjectIdentifi
 	}, nil
 }
 
-// matchProcedureArgTypes checks if the arguments column from SHOW PROCEDURES
-// matches the expected argument types. The arguments column format is like:
-// "MY_PROC(VARCHAR, NUMBER) RETURN VARCHAR"
-func matchProcedureArgTypes(argumentsCol string, name string, argTypes []string) bool {
-	// Extract the part between parentheses from the arguments column.
-	upper := strings.ToUpper(argumentsCol)
-	nameUpper := strings.ToUpper(name)
-
-	// Find the arguments portion after the procedure name.
-	idx := strings.Index(upper, nameUpper)
-	if idx < 0 {
-		return false
-	}
-
-	rest := argumentsCol[idx+len(name):]
-
-	// Extract content between first pair of parentheses.
-	openIdx := strings.Index(rest, "(")
-	closeIdx := strings.Index(rest, ")")
-
-	if openIdx < 0 || closeIdx < 0 || closeIdx <= openIdx {
-		// No parentheses found; matches if no arguments are expected.
-		return len(argTypes) == 0
-	}
-
-	argsStr := rest[openIdx+1 : closeIdx]
-
-	if strings.TrimSpace(argsStr) == "" {
-		return len(argTypes) == 0
-	}
-
-	showTypes := strings.Split(argsStr, ",")
-	if len(showTypes) != len(argTypes) {
-		return false
-	}
-
-	for i, st := range showTypes {
-		at := argTypes[i] //nolint:gosec // bounds checked by len(showTypes) == len(argTypes) above
-		if !strings.EqualFold(strings.TrimSpace(st), strings.TrimSpace(at)) {
-			return false
-		}
-	}
-
-	return true
-}
-
-// scanProcedureShowOutput scans SHOW PROCEDURES results for a matching row.
-func scanProcedureShowOutput(rows *sql.Rows, name string, argTypes []string) (*v1alpha1.ProcedureShowOutput, error) {
-	cols, err := rows.Columns()
+func scanProcedureShowOutput(rows *sql.Rows, name SchemaObjectIdentifier, argTypes []string) (*v1alpha1.ProcedureShowOutput, error) {
+	m, err := scanCallableRow(rows, name, argTypes, storedProcedure)
 	if err != nil {
-		return nil, fmt.Errorf("reading columns: %w", err)
+		return nil, err
 	}
-
-	for rows.Next() {
-		values := make([]sql.NullString, len(cols))
-		ptrs := make([]any, len(cols))
-
-		for i := range values {
-			ptrs[i] = &values[i]
-		}
-
-		if err := rows.Scan(ptrs...); err != nil {
-			return nil, fmt.Errorf("scanning row: %w", err)
-		}
-
-		colMap := make(map[string]string, len(cols))
-		for i, col := range cols {
-			if values[i].Valid {
-				colMap[col] = values[i].String
-			}
-		}
-
-		if !strings.EqualFold(colMap["name"], name) {
-			continue
-		}
-
-		// Match by argument types to handle overloading.
-		if !matchProcedureArgTypes(colMap["arguments"], name, argTypes) {
-			continue
-		}
-
-		return &v1alpha1.ProcedureShowOutput{
-			CreatedOn:    colMap["created_on"],
-			Name:         colMap["name"],
-			DatabaseName: colMap["catalog_name"],
-			SchemaName:   colMap["schema_name"],
-			Arguments:    colMap["arguments"],
-			Description:  colMap["description"],
-			IsSecure:     strings.EqualFold(colMap["is_secure"], "Y"),
-			Owner:        colMap["owner"],
-		}, nil
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating rows: %w", err)
-	}
-
-	return nil, ErrObjectNotFound
+	return &v1alpha1.ProcedureShowOutput{
+		CreatedOn:    m["created_on"],
+		Name:         m["name"],
+		DatabaseName: m["catalog_name"],
+		SchemaName:   m["schema_name"],
+		Arguments:    m["arguments"],
+		Description:  m["description"],
+		IsSecure:     strings.EqualFold(m["is_secure"], "Y"),
+		Owner:        m["owner"],
+	}, nil
 }

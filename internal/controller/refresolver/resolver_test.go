@@ -175,8 +175,8 @@ func TestResolveSecretKeyRef_CrossNamespace(t *testing.T) {
 
 	val, err := ResolveSecretKeyRef(context.Background(), c, "default",
 		snowplanev1alpha1.SecretKeyReference{Name: "my-secret", Namespace: "secrets-ns", Key: "token"})
-	require.NoError(t, err)
-	assert.Equal(t, "cross-ns", val)
+	require.ErrorIs(t, err, ErrRefNamespaceNotAllowed)
+	assert.Empty(t, val)
 }
 
 // --------------------------------------------------------------------------
@@ -291,7 +291,7 @@ func TestResolveDatabaseRef_CrossNamespace(t *testing.T) {
 		Build()
 
 	// Cross-namespace ref: resource in team-a references DB in infra
-	fqn, err := ResolveDatabaseRef(context.Background(), c, "team-a",
+	fqn, err := ResolveDatabaseRef(WithAllowedRefNamespaces(context.Background(), []string{"infra"}), c, "team-a",
 		snowplanev1alpha1.ObjectReference{Name: "shared-db", Namespace: "infra"})
 	require.NoError(t, err)
 	assert.Equal(t, `"SHARED_DB"`, fqn)
@@ -303,7 +303,7 @@ func TestResolveDatabaseRef_CrossNamespace_NotFound(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testScheme()).Build()
 
 	// Cross-namespace ref to non-existent DB
-	_, err := ResolveDatabaseRef(context.Background(), c, "team-a",
+	_, err := ResolveDatabaseRef(WithAllowedRefNamespaces(context.Background(), []string{"infra"}), c, "team-a",
 		snowplanev1alpha1.ObjectReference{Name: "missing-db", Namespace: "infra"})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrReferenceNotFound)
@@ -345,21 +345,21 @@ func TestValidateRefNamespace_SameNamespace_AlwaysAllowed(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestValidateRefNamespace_NoRestriction_AllowsAll(t *testing.T) {
+func TestValidateRefNamespace_NoRestriction_DeniesRemote(t *testing.T) {
 	t.Parallel()
 
 	err := ValidateRefNamespace("team-a", "infra", nil)
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrRefNamespaceNotAllowed)
 
 	err = ValidateRefNamespace("team-a", "infra", []string{})
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrRefNamespaceNotAllowed)
 }
 
-func TestValidateRefNamespace_Wildcard_AllowsAll(t *testing.T) {
+func TestValidateRefNamespace_Wildcard_DeniesRemote(t *testing.T) {
 	t.Parallel()
 
 	err := ValidateRefNamespace("team-a", "infra", []string{"*"})
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrRefNamespaceNotAllowed)
 }
 
 func TestValidateRefNamespace_SAME_DeniessCrossNamespace(t *testing.T) {
@@ -433,7 +433,7 @@ func TestResolveDatabaseRef_ContextRestriction_Allowed(t *testing.T) {
 	assert.Equal(t, `"SHARED_DB"`, fqn)
 }
 
-func TestResolveDatabaseRef_NoContextRestriction_AllowsCrossNamespace(t *testing.T) {
+func TestResolveDatabaseRef_NoContextRestriction_DeniesCrossNamespace(t *testing.T) {
 	t.Parallel()
 
 	db := readyDB("shared-db", "infra", `"SHARED_DB"`)
@@ -442,11 +442,8 @@ func TestResolveDatabaseRef_NoContextRestriction_AllowsCrossNamespace(t *testing
 		WithStatusSubresource(&snowplanev1alpha1.Database{}).
 		Build()
 
-	// No context restriction — cross-namespace ref should succeed.
-	fqn, err := ResolveDatabaseRef(context.Background(), c, "team-a",
-		snowplanev1alpha1.ObjectReference{Name: "shared-db", Namespace: "infra"})
-	require.NoError(t, err)
-	assert.Equal(t, `"SHARED_DB"`, fqn)
+	_, err := ResolveDatabaseRef(context.Background(), c, "team-a", snowplanev1alpha1.ObjectReference{Name: "shared-db", Namespace: "infra"})
+	require.ErrorIs(t, err, ErrRefNamespaceNotAllowed)
 }
 
 func TestResolveSecretKeyRef_ContextRestriction_Blocked(t *testing.T) {
@@ -465,4 +462,22 @@ func TestResolveSecretKeyRef_ContextRestriction_Blocked(t *testing.T) {
 		snowplanev1alpha1.SecretKeyReference{Name: "creds", Namespace: "infra", Key: "key"})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrRefNamespaceNotAllowed)
+}
+
+func TestResolveDatabaseRefRequiresCurrentNonDeletingParent(t *testing.T) {
+	t.Parallel()
+	for _, deleting := range []bool{false, true} {
+		db := readyDB("my-db", "default", `"ANALYTICS"`)
+		db.Generation = 2
+		if deleting {
+			conditions.SetReady(db, "ok")
+			now := metav1.Now()
+			db.DeletionTimestamp = &now
+			db.Finalizers = []string{"example.com/finalizer"}
+		}
+		c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(db).Build()
+		fqn, err := ResolveDatabaseRef(t.Context(), c, "default", snowplanev1alpha1.ObjectReference{Name: "my-db"})
+		require.ErrorIs(t, err, ErrReferenceNotReady)
+		require.Empty(t, fqn)
+	}
 }

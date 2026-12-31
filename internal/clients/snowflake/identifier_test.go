@@ -23,13 +23,13 @@ func TestAccountObjectIdentifier_Equal(t *testing.T) {
 	assert.False(t, a.Equal(c))
 }
 
-func TestAccountObjectIdentifier_EqualCaseInsensitive(t *testing.T) {
+func TestAccountObjectIdentifier_EqualCaseSensitive(t *testing.T) {
 	t.Parallel()
 	a := NewAccountObjectIdentifier("ANALYTICS")
 	b := NewAccountObjectIdentifier("analytics")
 	c := NewAccountObjectIdentifier("Analytics")
-	assert.True(t, a.Equal(b))
-	assert.True(t, a.Equal(c))
+	assert.False(t, a.Equal(b))
+	assert.False(t, a.Equal(c))
 }
 
 func TestAccountObjectIdentifier_CasePreservation(t *testing.T) {
@@ -57,11 +57,11 @@ func TestDatabaseObjectIdentifier_Equal(t *testing.T) {
 	assert.False(t, a.Equal(d))
 }
 
-func TestDatabaseObjectIdentifier_EqualCaseInsensitive(t *testing.T) {
+func TestDatabaseObjectIdentifier_EqualCaseSensitive(t *testing.T) {
 	t.Parallel()
 	a := NewDatabaseObjectIdentifier("DB", "ROLE_A")
 	b := NewDatabaseObjectIdentifier("db", "role_a")
-	assert.True(t, a.Equal(b))
+	assert.False(t, a.Equal(b))
 }
 
 func TestNewSchemaObjectIdentifier(t *testing.T) {
@@ -82,11 +82,11 @@ func TestSchemaObjectIdentifier_Equal(t *testing.T) {
 	assert.False(t, a.Equal(c))
 }
 
-func TestSchemaObjectIdentifier_EqualCaseInsensitive(t *testing.T) {
+func TestSchemaObjectIdentifier_EqualCaseSensitive(t *testing.T) {
 	t.Parallel()
 	a := NewSchemaObjectIdentifier("DB", "SCH", "TBL")
 	b := NewSchemaObjectIdentifier("db", "sch", "tbl")
-	assert.True(t, a.Equal(b))
+	assert.False(t, a.Equal(b))
 }
 
 func TestValidObjectIdentifier_Valid(t *testing.T) {
@@ -209,6 +209,27 @@ func TestParseDatabaseNameFromFQN(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tt.expected, ParseDatabaseNameFromFQN(tt.fqn))
+		})
+	}
+}
+
+func TestSplitSchemaIdentifier(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"Public", "Schema.With.Dots", `Schema"."With Separator`, `A"B`, `"Quoted"`, "世界"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := `Db"."One`
+			qualified := NewDatabaseObjectIdentifier(db, name).FullyQualifiedName()
+			parent, schema, ok := SplitSchemaIdentifier(qualified)
+			require.True(t, ok)
+			require.Equal(t, db, parent)
+			require.Equal(t, name, schema)
+			require.Equal(t, name, ParseSchemaNameFromFQN(qualified))
+
+			parent, schema, ok = SplitSchemaIdentifier(quoteIdentifier(name))
+			require.False(t, ok)
+			require.Empty(t, parent)
+			require.Equal(t, name, schema)
 		})
 	}
 }

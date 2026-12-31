@@ -119,7 +119,7 @@ func (c *ComputePoolClient) ShowByID(ctx context.Context, name AccountObjectIden
 func (c *ComputePoolClient) Observe(ctx context.Context, name AccountObjectIdentifier) (*ComputePoolObservation, error) {
 	show, err := c.ShowByID(ctx, name)
 	if err != nil {
-		if IsObjectNotFound(err) || IsObjectNotExistOrNotAuthorized(err) {
+		if IsObjectNotFound(err) {
 			return &ComputePoolObservation{Exists: false}, nil
 		}
 

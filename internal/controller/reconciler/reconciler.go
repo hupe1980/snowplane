@@ -16,7 +16,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -31,10 +30,12 @@ import (
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
 	"github.com/hupe1980/snowplane/internal/controller/refresolver"
+	"github.com/hupe1980/snowplane/internal/drift"
 	"github.com/hupe1980/snowplane/internal/metrics"
 	"github.com/hupe1980/snowplane/internal/provider"
 	"github.com/hupe1980/snowplane/internal/ratelimit"
 	"github.com/hupe1980/snowplane/internal/sfretry"
+	"github.com/hupe1980/snowplane/internal/sharding"
 	"github.com/hupe1980/snowplane/internal/utils/conditions"
 	"github.com/hupe1980/snowplane/internal/utils/finalizers"
 )
@@ -53,9 +54,7 @@ const (
 	// we tighten this to 5 minutes for faster failure detection.
 	DefaultReconcileTimeout = 5 * time.Minute
 
-	// StatusFieldOwner is the SSA field manager for status patches.
-	// Using a dedicated field owner ensures the controller has exclusive
-	// ownership of .status fields and eliminates conflict-based retries.
+	// StatusFieldOwner identifies status updates made by the reconciler.
 	StatusFieldOwner = "snowplane-controller"
 )
 
@@ -75,6 +74,7 @@ type GenericReconciler[T ManagedResource, S any, D any] struct {
 	Adapter        ResourceAdapter[T, S, D]
 	GVK            schema.GroupVersionKind // set during SetupWithManager or manually in tests
 
+	claims               *claimStore
 	requeueOverride      time.Duration
 	snowflakeOpTimeout   time.Duration       // 0 → DefaultSnowflakeOpTimeout
 	reconcileTimeout     time.Duration       // 0 → DefaultReconcileTimeout
@@ -208,11 +208,14 @@ func (r *GenericReconciler[T, S, D]) SetupWithManager(mgr ctrl.Manager, maxConcu
 		return nil
 	}
 
-	// Resolve GVK once from the scheme for SSA status patches.
+	// Resolve the kind once for provider watches and ownership checks.
 	if mgr == nil {
 		return fmt.Errorf("manager must not be nil for %s", r.Adapter.ResourceName())
 	}
 
+	if r.claims == nil {
+		return errors.New("register managed controllers with Setup and a protected claim namespace")
+	}
 	var err error
 
 	r.GVK, err = apiutil.GVKForObject(r.Adapter.NewObject(), mgr.GetScheme())
@@ -221,13 +224,12 @@ func (r *GenericReconciler[T, S, D]) SetupWithManager(mgr ctrl.Manager, maxConcu
 	}
 
 	bldr := ctrl.NewControllerManagedBy(mgr).
-		For(r.Adapter.NewObject(), builder.WithPredicates(DesiredStateChanged())).
+		For(r.Adapter.NewObject(), builder.WithPredicates(sharding.Primary(DesiredStateChanged(r.Adapter.FinalizerName()), r.shardPredicate))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrent}).
 		Named(r.Adapter.ResourceName())
 
-	// Apply sharding predicate when running in multi-shard mode.
-	if r.shardPredicate != nil {
-		bldr = bldr.WithEventFilter(r.shardPredicate)
+	if err := refresolver.WatchProvider(mgr, bldr, r.GVK); err != nil {
+		return err
 	}
 
 	// Let the adapter add resource-specific watches (e.g., Schema -> Database).
@@ -242,12 +244,12 @@ func (r *GenericReconciler[T, S, D]) SetupWithManager(mgr ctrl.Manager, maxConcu
 		}
 	}
 
-	return bldr.Complete(r)
+	return bldr.Complete(sharding.ForRequests(r.shardPredicate, r))
 }
 
 // Reconcile implements the shared reconciliation state machine.
 func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, retErr error) {
-	// M6: Overall reconcile timeout guard — prevents a blocked reconcile
+	// Overall reconcile timeout guard — prevents a blocked reconcile
 	// goroutine from occupying a worker indefinitely.
 	ctx, reconcileCancel := context.WithTimeout(ctx, r.getReconcileTimeout())
 	defer reconcileCancel()
@@ -295,8 +297,10 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 		// Only update circuit breaker when a Snowflake operation was actually
 		// attempted.  Validation-only or adoption-only paths should not
 		// inflate the success count and dilute the breaker's accuracy.
-		if r.CircuitBreaker != nil && providerName != "" && snowflakeOpAttempted {
-			if retErr != nil {
+		if r.CircuitBreaker != nil && providerName != "" {
+			if !snowflakeOpAttempted {
+				r.CircuitBreaker.CancelProbe(providerName)
+			} else if retErr != nil {
 				r.CircuitBreaker.RecordFailure(providerName)
 			} else {
 				r.CircuitBreaker.RecordSuccess(providerName)
@@ -314,10 +318,27 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
-	// Snapshot for status patching (MergeFrom patch).
-	statusBase := obj.DeepCopyObject().(T)
+	deleting := !obj.GetDeletionTimestamp().IsZero()
+	if deleting {
+		if handled, err := r.finalizeLocally(ctx, obj); handled {
+			return ctrl.Result{}, err
+		}
+	}
 
-	// M-2: Paused resources skip all Snowflake operations.
+	if r.retentionOnly() && (obj.GetDeletionPolicy() != snowplanev1alpha1.DeletionPolicyOrphan || snowplanev1alpha1.IsForceDestroy(obj.GetAnnotations())) {
+		return ctrl.Result{}, r.requireRetention(ctx, obj)
+	}
+	mode := operationFor(obj)
+	if mode == unknownOperation || (mode == observationOnly && !obj.GetManagementPolicies().IsObserveOnly()) {
+		const msg = "This resource type has no approved write path. Use a supported observation policy or retain it with Orphan"
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonTerminalError, msg)
+		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonTerminalError, msg)
+		return ctrl.Result{}, r.patchStatus(ctx, obj)
+	}
+	// Do not retain a stale comparison or authority after a failed lookup.
+	obj.GetCommonStatus().Comparison = nil
+	obj.GetCommonStatus().Source = nil
+	// Paused resources skip all Snowflake operations.
 	if obj.GetPaused() {
 		logger.Info("reconciliation paused", "name", obj.GetName(), resName, obj.GetSpecName())
 		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonReconcilePaused,
@@ -331,16 +352,52 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 
 	logger.Info("reconciling "+resName, "name", obj.GetName(), resName, obj.GetSpecName())
 
-	// L-2: Warn on ambiguous boolean annotation values (e.g. "True" instead of "true").
+	// Warn on ambiguous boolean annotation values (e.g. "True" instead of "true").
 	for _, w := range snowplanev1alpha1.AmbiguousBoolAnnotations(obj.GetAnnotations()) {
 		r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonValidationFailed, w)
 	}
 
-	// H3: Inject AllowedRefNamespaces from ProviderConfig into context so that
-	// ref-resolution functions automatically enforce cross-namespace restrictions
-	// during PreReconcile without requiring adapter signature changes.
-	ctx = r.injectAllowedRefNamespaces(ctx, obj)
+	// Use uncached policy and credentials for the production write path.
+	var reader client.Reader = r.Client
+	if r.claims != nil {
+		reader = r.claims.reader
+	}
+	resolved, err := provider.ResolveClient(ctx, reader, r.Factory, obj, obj.GetProviderRef(), obj.GetNamespace(), r.RateLimiter, r.CircuitBreaker, resName)
+	if err != nil {
+		if deleting {
+			const msg = "Cleanup pending. Restore provider access or set " + snowplanev1alpha1.AnnotationAbandonOnDelete + "=true to retain the object"
+			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDeleteBlocked, msg)
+			conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonDeleteBlocked, msg)
+			r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonDeleteBlocked, msg)
+			r.bestEffortPatchStatus(ctx, obj)
+			return ctrl.Result{}, err
+		}
+		if ready := conditions.Get(obj, snowplanev1alpha1.TypeReady); ready != nil {
+			conditions.SetNotSynced(obj, ready.Reason, ready.Message)
+		}
+		r.bestEffortPatchStatus(ctx, obj)
 
+		return ctrl.Result{}, err
+	}
+
+	if r.claims != nil && resolved.Source == nil {
+		const msg = "Provider has no verified session identity. Check the ProviderConfig and connection"
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyNotReady, msg)
+		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonDependencyNotReady, msg)
+		return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, r.patchStatus(ctx, obj)
+	}
+	sfClient := resolved.Client
+	providerName = resolved.CacheKey
+
+	// Enrich logger with provider metadata for multi-account log correlation.
+	logger = logger.WithValues("provider", resolved.Name, "account", resolved.Account)
+
+	// Resolve dependencies within the measured provider account.
+	if resolved.Source != nil {
+		resolved.Source.ResourceUID = string(obj.GetUID())
+		ctx = refresolver.WithBoundary(ctx, reader, resolved.Source.ProviderIdentity, resolved.ParentUID, resolved.Revalidate)
+	}
+	ctx = refresolver.WithAllowedRefNamespaces(ctx, resolved.AllowedRefNamespaces)
 	// Resource-specific pre-reconcile hook (e.g. Schema resolves databaseRef).
 	if pr, ok := r.Adapter.(PreReconciler[T]); ok {
 		if err := pr.PreReconcile(ctx, obj); err != nil {
@@ -356,48 +413,7 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 		}
 	}
 
-	// Resolve Snowflake client via ProviderConfig.
-	resolved, err := provider.ResolveClient(ctx, r.Client, r.Factory, obj, obj.GetProviderRef(), obj.GetNamespace(), r.RateLimiter, r.CircuitBreaker, resName)
-	if err != nil {
-		if !obj.GetDeletionTimestamp().IsZero() {
-			logger.Info("cannot resolve provider during deletion, removing finalizer to unblock", "error", err)
-
-			// H-1: Emit a warning event and set conditions so operators are
-			// alerted that the Snowflake resource may still exist.
-			orphanMsg := fmt.Sprintf(
-				"Snowflake %s %q may still exist — provider resolution failed during deletion: %v. "+
-					"Manual cleanup may be required.",
-				resName, obj.GetSpecName(), err)
-			r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonOrphanedResource, orphanMsg)
-			conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonOrphanedResource, orphanMsg)
-			r.bestEffortPatchStatus(ctx, obj)
-			metrics.RecordOrphanedResource(resName)
-
-			if finalizers.Remove(obj, r.Adapter.FinalizerName()) {
-				if updateErr := r.Client.Update(ctx, obj); updateErr != nil {
-					return ctrl.Result{}, fmt.Errorf("removing finalizer during provider resolution failure: %w", updateErr)
-				}
-			}
-
-			return ctrl.Result{}, nil
-		}
-
-		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonReconcileError,
-			fmt.Sprintf("provider resolution failed: %v", err))
-		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonReconcileError,
-			fmt.Sprintf("provider resolution failed: %v", err))
-		r.bestEffortPatchStatus(ctx, obj)
-
-		return ctrl.Result{}, err
-	}
-
-	sfClient := resolved.Client
-	providerName = resolved.CacheKey
-
-	// L-3: Enrich logger with provider metadata for multi-account log correlation.
-	logger = logger.WithValues("provider", resolved.Name, "account", resolved.Account)
-
-	// F7: Enforce AllowedDatabases / AllowedSchemas restrictions from the ProviderConfig.
+	// Enforce AllowedDatabases / AllowedSchemas restrictions from the ProviderConfig.
 	// Only runs for resources that implement ScopedResource (schema-scoped CRDs).
 	// Scope violations are terminal: the ProviderConfig allowlist is static config,
 	// so retrying is pointless. When the ProviderConfig is updated, its controller
@@ -428,13 +444,7 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 		}
 	}
 
-	// Resolve use role.
-	useRole := ""
-	if or := obj.GetUseRole(); or != nil {
-		useRole = *or
-	}
-
-	svc, cleanup, err := r.Adapter.ServiceFromClient(ctx, sfClient, useRole)
+	svc, cleanup, err := r.Adapter.ServiceFromClient(ctx, sfClient, resolved.UseRole)
 	if err != nil {
 		terminal := conditions.SetConditionFromError(obj, err)
 		r.bestEffortPatchStatus(ctx, obj)
@@ -453,22 +463,19 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 		defer cleanup(ctx)
 	}
 
-	// F8: Pre-flight existence check for raw databaseName/schemaName.
-	// Runs after ServiceFromClient so a Snowflake client is available.
-	// For any ScopedResource (38 types), the reconciler automatically
-	// checks database/schema existence when raw names are used (ref-based
-	// resolution already validates existence via CR readiness).
-	// Adapters can also implement PreFlightChecker for custom checks.
-	if err := r.runPreFlightChecks(ctx, logger, sfClient, obj); err != nil {
-		metrics.RecordPreflightFailure(resName, snowplanev1alpha1.ReasonDependencyNotReady)
-		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyNotReady,
-			fmt.Sprintf("pre-flight check failed: %v", err))
-		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonDependencyNotReady, err.Error())
-		r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonDependencyNotReady,
-			fmt.Sprintf("Pre-flight check failed for %s %q: %v", resName, obj.GetSpecName(), err))
-		r.bestEffortPatchStatus(ctx, obj)
+	if !deleting {
+		if err := r.runPreFlightChecks(ctx, logger, sfClient, obj); err != nil {
+			metrics.RecordPreflightFailure(resName, snowplanev1alpha1.ReasonDependencyNotReady)
+			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyNotReady,
+				fmt.Sprintf("pre-flight check failed: %v", err))
+			conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonDependencyNotReady, err.Error())
+			r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonDependencyNotReady,
+				fmt.Sprintf("Pre-flight check failed for %s %q: %v", resName, obj.GetSpecName(), err))
+			r.bestEffortPatchStatus(ctx, obj)
 
-		return ctrl.Result{}, err
+			return ctrl.Result{}, err
+		}
+
 	}
 
 	id, err := r.Adapter.BuildIdentifier(obj)
@@ -482,39 +489,59 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, nil // Terminal — BuildIdentifier failure is deterministic.
 	}
 
-	// Handle deletion.
-	if !obj.GetDeletionTimestamp().IsZero() {
-		// ObserveOnly: remove finalizer without dropping the Snowflake resource.
-		if obj.GetManagementPolicies().IsObserveOnly() {
-			logger.Info("observe-only mode: removing finalizer without dropping Snowflake resource", resName, obj.GetSpecName())
-			r.Recorder.Event(obj, corev1.EventTypeNormal, snowplanev1alpha1.ReasonObserveOnly,
-				fmt.Sprintf("Observe-only: %s %q finalizer removed without DROP", resName, obj.GetSpecName()))
-
-			if finalizers.Remove(obj, r.Adapter.FinalizerName()) {
-				if updateErr := r.Client.Update(ctx, obj); updateErr != nil {
-					return ctrl.Result{}, fmt.Errorf("removing finalizer in observe-only delete: %w", updateErr)
-				}
-			}
-
-			return ctrl.Result{}, nil
+	target := snowplanev1alpha1.ResourceBinding{
+		Account: resolved.Account, Region: resolved.Region, Identifier: id.String(), OwnerUID: string(obj.GetUID()), AttemptGeneration: obj.GetGeneration(),
+	}
+	if resolved.Source != nil {
+		target.ProviderUID = resolved.Source.ProviderUID
+	}
+	binding := obj.GetCommonStatus().Binding
+	if binding != nil && (binding.ProviderUID != target.ProviderUID || binding.Account != target.Account || binding.Region != target.Region || binding.Identifier != target.Identifier) {
+		const msg = "Resolved target differs from status.binding. Restore the original provider and identifier or orphan the old target before replacing this resource"
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonConflictDetected, msg)
+		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonConflictDetected, msg)
+		return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, r.patchStatus(ctx, obj)
+	}
+	if binding != nil {
+		if binding.OwnerUID != string(obj.GetUID()) || (binding.Origin != "Adopt" && binding.Origin != "Create") {
+			return r.hold(ctx, obj)
 		}
-
-		// Mark Snowflake I/O as attempted so the deferred circuit breaker
-		// update fires — reconcileDelete calls Drop() which is real I/O.
+		switch binding.Phase {
+		case snowplanev1alpha1.BindingRetained:
+			if err := r.releaseClaim(ctx, obj); err != nil {
+				return ctrl.Result{}, err
+			}
+			obj.GetCommonStatus().Binding = nil
+			return ctrl.Result{RequeueAfter: time.Second}, r.patchStatus(ctx, obj)
+		case snowplanev1alpha1.BindingExecuting, snowplanev1alpha1.BindingReverting:
+			return r.uncertainWrite(ctx, obj)
+		case snowplanev1alpha1.BindingHeld:
+			return r.hold(ctx, obj)
+		case snowplanev1alpha1.BindingManaged:
+		case snowplanev1alpha1.BindingCreated, snowplanev1alpha1.BindingVerifying:
+			if binding.AttemptGeneration != obj.GetGeneration() || (binding.PendingSince != nil && time.Since(binding.PendingSince.Time) > 5*time.Minute) {
+				return r.hold(ctx, obj)
+			}
+		default:
+			return r.uncertainWrite(ctx, obj)
+		}
+	}
+	if deleting {
 		snowflakeOpAttempted = true
-
 		return r.reconcileDelete(ctx, obj, svc, id)
 	}
 
-	// Ensure finalizer — use PATCH to avoid conflict with concurrent spec
-	// changes.
+	// Snapshot after resolving references. Only persist deliberate changes,
+	// never transient values inserted by the adapter.
+	statusBase := obj.DeepCopyObject().(T)
 	if finalizers.Add(obj, r.Adapter.FinalizerName()) {
-		patch := client.MergeFrom(statusBase.DeepCopyObject().(T))
+		patch := client.MergeFromWithOptions(statusBase, client.MergeFromWithOptimisticLock{})
 		if err := r.Client.Patch(ctx, obj, patch); err != nil {
 			return ctrl.Result{}, fmt.Errorf("adding finalizer: %w", err)
 		}
 
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		// The primary watch resumes work once it sees this finalizer.
+		return ctrl.Result{}, nil
 	}
 
 	// Defense-in-depth: validate spec beyond what CEL rules enforce.
@@ -541,9 +568,10 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 	if snowplanev1alpha1.IsForceNew(obj.GetAnnotations()) {
 		logger.Info("force-new annotation active, immutable field validation bypassed", "resource", resName)
 		r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonForceNewActive,
-			fmt.Sprintf("force-new annotation active on %s %q — immutable field validation bypassed, resource may be deleted and recreated", resName, obj.GetSpecName()))
+			fmt.Sprintf("force-new annotation active on %s %q — adapter immutable field validation bypassed", resName, obj.GetSpecName()))
 	}
 
+	obj.GetCommonStatus().Source = resolved.Source
 	// Observe current Snowflake state.
 	opCtx, cancel := context.WithTimeout(ctx, r.getSnowflakeOpTimeout())
 	defer cancel()
@@ -561,6 +589,10 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 			return e
 		})
 	}); err != nil {
+		err = r.publicFailure(err)
+		if binding != nil && errors.Is(err, snowflake.ErrInconclusiveObservation) {
+			return r.hold(ctx, obj)
+		}
 		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonReconcileError, fmt.Sprintf("failed to observe %s: %v", resName, err))
 		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonReconcileError, err.Error())
 		r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonReconcileError, fmt.Sprintf("Failed to observe %s %q: %v", resName, obj.GetSpecName(), err))
@@ -579,51 +611,67 @@ func (r *GenericReconciler[T, S, D]) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, fmt.Errorf("adapter %s.Observe returned nil observation", resName)
 	}
 
-	// M-1: ObserveOnly — read Snowflake state and populate status but never
+	comparison := r.compare(obj, obs)
+	// ObserveOnly — read Snowflake state and populate status but never
 	// issue CREATE, ALTER, or DROP statements.
 	if obj.GetManagementPolicies().IsObserveOnly() {
+		if _, claimed := obj.GetLabels()[snowplanev1alpha1.LabelExternalNameHash]; claimed {
+			delete(obj.GetLabels(), snowplanev1alpha1.LabelExternalNameHash)
+			if err := r.patchMetadata(ctx, obj, statusBase); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if err := r.releaseClaim(ctx, obj); err != nil {
+			return ctrl.Result{}, err
+		}
+		obj.GetCommonStatus().Binding = nil
 		return r.reconcileObserveOnly(ctx, obj, resName, obs)
 	}
 
-	if !obs.Exists {
-		logger.V(1).Info("resource does not exist in Snowflake, will create", "resource", resName)
-		return r.reconcileCreate(ctx, obj, statusBase, svc, id)
-	}
-
-	// First reconciliation with existing Snowflake resource: adoption check.
-	// Indicated by ObservedGeneration == 0 (never successfully reconciled).
-	// However, if we set the creation-initiated annotation ourselves,
-	// this is a post-crash continuation — skip adoption and finish setup.
-	if obj.GetObservedGeneration() == 0 {
-		if hasCreationInitiated(obj) {
-			logger.Info("post-crash continuation: resource was created by this controller", "resource", resName)
-			return r.reconcilePostCrashCreate(ctx, obj, statusBase, obs)
+	if binding != nil && (binding.Phase == snowplanev1alpha1.BindingCreated || binding.Phase == snowplanev1alpha1.BindingVerifying) {
+		if !obs.Exists || (comparison != nil && comparison.Outcome != drift.Match) {
+			return r.waiting(ctx, obj)
 		}
-
-		return r.reconcileAdoptOrReject(ctx, obj, statusBase, obs)
+		if binding.Phase == snowplanev1alpha1.BindingVerifying {
+			binding.Phase = snowplanev1alpha1.BindingManaged
+			binding.PendingSince = nil
+			binding.VerificationReads = 0
+		}
+	}
+	if comparison != nil && (comparison.Outcome == drift.Conflict || comparison.Outcome == drift.Incomplete) {
+		return r.waiting(ctx, obj)
+	}
+	// A positive acknowledgement survives failed observation. Never send
+	// another create while we are still waiting for that object to appear.
+	if binding != nil && binding.Phase == snowplanev1alpha1.BindingCreated {
+		if !obs.Exists {
+			return ctrl.Result{}, fmt.Errorf("awaiting visibility of created %s", resName)
+		}
+		return r.reconcilePostCrashCreate(ctx, obj, statusBase, obs)
+	}
+	if !obs.Exists {
+		if binding != nil {
+			return r.hold(ctx, obj)
+		}
+		if getAdoptionPolicy(obj) == snowplanev1alpha1.AdoptionPolicyTypeAdopt {
+			const msg = "Existing target is not visible. Check its exact name, account and role privileges. Adoption never creates an object"
+			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonAdoptionTargetMissing, msg)
+			conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonAdoptionTargetMissing, msg)
+			return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, r.patchStatus(ctx, obj)
+		}
+		return r.reconcileCreate(ctx, obj, statusBase, svc, id, target)
+	}
+	if binding == nil {
+		return r.reconcileAdoptOrReject(ctx, obj, statusBase, obs, target)
 	}
 
 	return r.reconcileUpdate(ctx, obj, svc, id, obs)
 }
 
-// runPreFlightChecks verifies that prerequisite Snowflake resources exist
-// before the main reconciliation begins. It supports two mechanisms:
-//
-//  1. Automatic checks: If the managed resource implements ScopedResource,
-//     the reconciler automatically verifies database/schema existence when
-//     raw databaseName/schemaName strings are used (ref-based resolution
-//     already validates existence via CR readiness in PreReconcile).
-//
-//  2. Adapter-specific checks: If the adapter implements PreFlightChecker,
-//     its PreFlightCheck method is called after the automatic checks.
-//     This is for non-standard pre-flight requirements only.
-//
-// Definitive "not found" errors (ErrDatabaseNotFound, ErrSchemaNotFound)
-// cause a hard failure. Non-definitive errors (connection timeouts, etc.)
-// are logged and skipped — the subsequent service creation will surface
-// the same connectivity issues with proper error handling.
+// runPreFlightChecks checks raw parent names before observation. Reference
+// resolution checks readiness separately. An inconclusive lookup leaves the
+// authoritative check to the adapter.
 func (r *GenericReconciler[T, S, D]) runPreFlightChecks(ctx context.Context, logger logr.Logger, sfClient clientfactory.SnowflakeClient, obj T) error {
-	// Automatic pre-flight for all ScopedResource types (38 types).
 	if scoped, ok := any(obj).(ScopedResource); ok {
 		if err := refresolver.PreFlightCheckDatabaseExists(ctx, sfClient, scoped.GetSpecDatabaseRef(), scoped.GetSpecDatabaseName()); err != nil {
 			if errors.Is(err, refresolver.ErrDatabaseNotFound) {
@@ -662,7 +710,7 @@ func (r *GenericReconciler[T, S, D]) runPreFlightChecks(ctx context.Context, log
 	return nil
 }
 
-func (r *GenericReconciler[T, S, D]) reconcileCreate(ctx context.Context, obj T, statusBase T, svc S, id Identifier) (ctrl.Result, error) {
+func (r *GenericReconciler[T, S, D]) reconcileCreate(ctx context.Context, obj T, statusBase T, svc S, id Identifier, target snowplanev1alpha1.ResourceBinding) (ctrl.Result, error) {
 	resName := r.Adapter.ResourceName()
 	logger := log.FromContext(ctx)
 
@@ -671,118 +719,81 @@ func (r *GenericReconciler[T, S, D]) reconcileCreate(ctx context.Context, obj T,
 
 	logger.Info("creating "+resName+" in Snowflake", resName, obj.GetSpecName())
 
-	// Mark creation-initiated before issuing the Snowflake CREATE so that
-	// a post-crash reconcile can distinguish "I created this" from
-	// "someone else created this".
-	if !hasCreationInitiated(obj) {
-		setCreationInitiated(obj)
-
-		// Stamp ownership label and check for same-cluster conflicts
-		// before issuing the Snowflake CREATE.
-		fqn := id.FullyQualifiedName()
-		hash := ComputeExternalNameHash(fqn)
-
-		if conflict, err := r.checkOwnershipConflict(ctx, obj, hash); err != nil {
-			return ctrl.Result{}, fmt.Errorf("checking ownership conflict during create: %w", err)
-		} else if conflict {
-			return ctrl.Result{}, nil // Terminal — do not requeue; ConflictDetected condition is set.
-		}
-
-		setExternalNameLabel(obj, hash)
-
-		// PATCH a copy rather than obj so that in-memory status mutations
-		// from PreReconcile (e.g. Schema.Status.DatabaseName) are preserved.
-		// The server response strips status from non-status patches.
-		patchTarget := obj.DeepCopyObject().(T)
-		if err := r.Client.Patch(ctx, patchTarget, client.MergeFrom(statusBase.DeepCopyObject().(T))); err != nil {
-			return ctrl.Result{}, fmt.Errorf("setting creation-initiated annotation: %w", err)
-		}
-
-		// Carry forward the server-assigned ResourceVersion.
-		obj.SetResourceVersion(patchTarget.GetResourceVersion())
-
-		// Re-snap statusBase so future status patches use the correct base.
-		statusBase = patchTarget.DeepCopyObject().(T)
+	if allowed, err := r.checkWrite(ctx, obj, id); !allowed {
+		return ctrl.Result{}, err
 	}
-
-	// Fresh timeout ensures the CREATE gets the full budget, independent of
-	// how much time the preceding Observe consumed.
+	hash := ComputeExternalNameHash(target.Identifier)
+	setExternalNameLabel(obj, hash)
+	if err := r.patchMetadata(ctx, obj, statusBase); err != nil {
+		return ctrl.Result{}, err
+	}
+	target.Origin = "Create"
+	target.Phase = snowplanev1alpha1.BindingExecuting
+	obj.GetCommonStatus().Binding = &target
+	conditions.SetNotReady(obj, snowplanev1alpha1.ReasonCreating, "Awaiting acknowledgement of exclusive creation")
+	conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonCreating, "Creation pending")
+	if err := r.patchStatus(ctx, obj); err != nil {
+		return ctrl.Result{}, err
+	}
 	opCtx, cancel := context.WithTimeout(ctx, r.getSnowflakeOpTimeout())
 	defer cancel()
-
-	logger.V(1).Info("executing Snowflake CREATE", "resource", resName, "name", obj.GetSpecName())
-
-	useCoA := r.supportsCreateOrAlter() && r.isCreateOrAlter(obj)
-
-	if err := r.executeSnowflakeOp(ctx, opCtx, obj, "create", "create", func() error {
+	if ok, err := r.reserve(ctx, obj, &target); !ok || err != nil {
+		return ctrl.Result{}, err
+	}
+	// Full-definition management is an update option only. Never change the
+	// persisted spec or let a fallback upsert acquire a pre-existing object.
+	if err := r.executeSnowflakeOp(ctx, obj, "create", "create", func() error {
+		original := obj.GetManagementPolicies().CreateOrAlter
+		defer obj.SetCreateOrAlter(original)
+		disabled := false
+		obj.SetCreateOrAlter(&disabled)
 		return r.Adapter.Create(opCtx, svc, obj, id)
 	}); err != nil {
-		// Graceful fallback: if CREATE OR ALTER is not supported for this
-		// resource type on the current Snowflake account, disable
-		// createOrAlter in the spec and retry with plain CREATE ... IF NOT EXISTS.
-		if useCoA && isCreateOrAlterUnsupported(err) {
-			logger.Info("CREATE OR ALTER not supported for new resource, falling back to CREATE IF NOT EXISTS", "resource", resName, "name", obj.GetSpecName())
-
-			r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonCreateOrAlterFallback,
-				fmt.Sprintf("CREATE OR ALTER not supported for %s %q, falling back to CREATE IF NOT EXISTS", resName, obj.GetSpecName()))
-
-			// Disable createOrAlter in-memory for the retry.
-			// Persist the spec change so subsequent reconciles skip
-			// the unsupported CREATE OR ALTER attempt.
-			patchBase := obj.DeepCopyObject().(T) // copy BEFORE mutation
-
-			f := false
-			obj.SetCreateOrAlter(&f)
-
-			if err := r.Client.Patch(ctx, obj, client.MergeFrom(patchBase)); err != nil {
-				logger.Error(err, "failed to persist createOrAlter=false fallback")
-			}
-
-			if err := r.executeSnowflakeOp(ctx, opCtx, obj, "create", "create", func() error {
-				return r.Adapter.Create(opCtx, svc, obj, id)
-			}); err != nil {
-				if snowflake.IsTerminalError(err) {
-					return ctrl.Result{}, nil // Terminal — do not requeue; conditions already set.
-				}
-
-				return ctrl.Result{}, err
-			}
-		} else {
-			if snowflake.IsTerminalError(err) {
-				return ctrl.Result{}, nil // Terminal — do not requeue; conditions already set.
-			}
-
-			return ctrl.Result{}, err
+		if snowflake.IsTerminalError(err) {
+			return ctrl.Result{}, nil
 		}
+		return ctrl.Result{}, err
 	}
 
-	// Post-create observation.
+	// Commit the acknowledgement, including adapter state such as the SQL
+	// execute hash. A crash before this write leaves a fenced SQL operation.
+	now := metav1.Now()
+	target.PendingSince = &now
+	target.Phase = snowplanev1alpha1.BindingCreated
+	obj.GetCommonStatus().Binding = &target
+	conditions.SetNotReady(obj, snowplanev1alpha1.ReasonCreating, "Awaiting observation after create")
+	conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonCreating, "Awaiting observation after create")
+	if err := r.patchStatus(ctx, obj); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Rebuild the identifier to include state produced by Create.
+	id, err := r.Adapter.BuildIdentifier(obj)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	verifyCtx, verifyCancel := context.WithTimeout(ctx, r.getSnowflakeOpTimeout())
+	defer verifyCancel()
 	var postObs *Observation[D]
 
-	if err := sfretry.Do(opCtx, sfretry.DefaultOptions(), func() error {
+	if err := sfretry.Do(verifyCtx, sfretry.DefaultOptions(), func() error {
 		var e error
-		postObs, e = r.Adapter.Observe(opCtx, svc, id)
+		postObs, e = r.Adapter.Observe(verifyCtx, svc, id)
 		return e
 	}); err != nil || postObs == nil || !postObs.Exists {
 		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonCreating, resName+" created but not yet observable")
 		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonCreating, "awaiting post-create verification")
 
-		// Use bestEffortPatchStatus so that a patch error doesn't defeat
-		// the explicit fast requeue.
 		r.bestEffortPatchStatus(ctx, obj)
-
-		// Return an error so that controller-runtime applies exponential
-		// backoff instead of a fixed-interval polling loop.  The
-		// creation-initiated annotation is still present, so the next
-		// reconcile correctly enters the post-create observe path
-		// instead of attempting a duplicate CREATE.
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("post-create observe: %w", err)
+			return ctrl.Result{}, fmt.Errorf("post-create observe: %w", r.publicFailure(err))
 		}
 
 		return ctrl.Result{}, fmt.Errorf("post-create observe: %s created but not yet observable", resName)
 	}
 
+	if cmp := r.compare(obj, postObs); cmp != nil && cmp.Outcome != drift.Match {
+		return r.waiting(ctx, obj)
+	}
 	r.Adapter.ApplyObservation(obj, postObs)
 	conditions.ClearDriftDetected(obj)
 	conditions.SetReady(obj, resName+" created successfully")
@@ -798,19 +809,8 @@ func (r *GenericReconciler[T, S, D]) reconcileCreate(ctx context.Context, obj T,
 
 	r.Recorder.Event(obj, corev1.EventTypeNormal, snowplanev1alpha1.ReasonCreating, fmt.Sprintf("%s %q created", resName, obj.GetSpecName()))
 
-	// Persist annotation changes (clear creation-initiated) via a metadata
-	// patch first, then status. This ordering ensures the ResourceVersion
-	// stays consistent across both patches and prevents the metadata patch
-	// from overwriting status fields set by SSA Apply.
-	clearCreationInitiated(obj)
-
-	patchTarget := obj.DeepCopyObject().(T)
-	if err := r.Client.Patch(ctx, patchTarget, client.MergeFrom(statusBase.DeepCopyObject().(T))); err != nil {
-		return ctrl.Result{}, fmt.Errorf("removing creation-initiated annotation: %w", err)
-	}
-
-	obj.SetResourceVersion(patchTarget.GetResourceVersion())
-
+	obj.GetCommonStatus().Binding.PendingSince = nil
+	obj.GetCommonStatus().Binding.Phase = snowplanev1alpha1.BindingManaged
 	if err := r.patchStatus(ctx, obj); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -842,6 +842,11 @@ func (r *GenericReconciler[T, S, D]) reconcileUpdate(ctx context.Context, obj T,
 		return ctrl.Result{}, nil // Terminal — do not requeue; conditions already set.
 	}
 
+	cmp := obj.GetCommonStatus().Comparison
+	if cmp != nil && (cmp.Outcome == drift.Change) != (alterOpts != nil && alterOpts.HasChanges()) {
+		cmp.Outcome = drift.Incomplete
+		return r.waiting(ctx, obj)
+	}
 	altered := false
 
 	if alterOpts != nil && alterOpts.HasChanges() {
@@ -859,10 +864,11 @@ func (r *GenericReconciler[T, S, D]) reconcileUpdate(ctx context.Context, obj T,
 		if isDrift {
 			// Only compute field-level diffs when changes are from external drift.
 			driftResult := r.Adapter.DetectDrift(obj, obs)
-			logger.Info("drift detected", resName, obj.GetSpecName(), "summary", driftResult.Summary())
-			conditions.SetDriftDetected(obj, driftResult.SafeSummary())
+			summary := driftResult.SafeSummary()
+			logger.Info("drift detected", resName, obj.GetSpecName(), "summary", summary)
+			conditions.SetDriftDetected(obj, summary)
 			metrics.RecordDriftDetected(resName)
-			r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonDriftDetected, fmt.Sprintf("Drift detected on %s %q: %s", resName, obj.GetSpecName(), driftResult.SafeSummary()))
+			r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonDriftDetected, fmt.Sprintf("Drift detected on %s %q: %s", resName, obj.GetSpecName(), summary))
 
 			// Immutable field violations cannot be fixed via ALTER.
 			// Emit a distinct event and skip correction when only immutable fields drifted.
@@ -916,39 +922,28 @@ func (r *GenericReconciler[T, S, D]) reconcileUpdate(ctx context.Context, obj T,
 			return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
 		}
 
+		if err := r.beginManagedWrite(ctx, obj, snowplanev1alpha1.BindingExecuting); err != nil {
+			if errors.Is(err, errClaimConflict) {
+				return r.hold(ctx, obj)
+			}
+			return ctrl.Result{}, err
+		}
 		// Use CREATE OR ALTER when enabled and the adapter supports it,
 		// otherwise fall through to the standard ALTER path.
-		useCoA := r.supportsCreateOrAlter() && r.isCreateOrAlter(obj)
+		useCoA := cmp == nil && r.supportsCreateOrAlter() && r.isCreateOrAlter(obj)
 
 		if useCoA {
 			logger.Info("using CREATE OR ALTER (Snowflake preview feature)", "resource", resName, "name", obj.GetSpecName(), "isDrift", isDrift)
 
-			if err := r.executeSnowflakeOp(ctx, opCtx, obj, "create_or_alter", "CREATE OR ALTER", func() error {
+			if err := r.executeSnowflakeOp(ctx, obj, "create_or_alter", "CREATE OR ALTER", func() error {
 				return r.Adapter.Create(opCtx, svc, obj, id)
 			}); err != nil {
-				// Graceful fallback: if CREATE OR ALTER is not supported,
-				// fall back to the standard ALTER path.
-				if isCreateOrAlterUnsupported(err) {
-					logger.Info("CREATE OR ALTER not supported, falling back to ALTER", "resource", resName, "name", obj.GetSpecName())
-					r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonCreateOrAlterFallback,
-						fmt.Sprintf("CREATE OR ALTER not supported for %s %q, falling back to ALTER", resName, obj.GetSpecName()))
-
-					if err := r.executeSnowflakeOp(ctx, opCtx, obj, "alter", "alter", func() error {
-						return r.Adapter.Alter(opCtx, svc, alterOpts)
-					}); err != nil {
-						if snowflake.IsTerminalError(err) {
-							return ctrl.Result{}, nil // Terminal — do not requeue; conditions already set.
-						}
-
-						return ctrl.Result{}, err
-					}
-				} else {
-					if snowflake.IsTerminalError(err) {
-						return ctrl.Result{}, nil // Terminal — do not requeue; conditions already set.
-					}
-
-					return ctrl.Result{}, err
+				// A failed full definition may already have changed the object.
+				// Keep the durable attempt for review. Never send a second DDL.
+				if snowflake.IsTerminalError(err) {
+					return ctrl.Result{}, nil
 				}
+				return ctrl.Result{}, err
 			}
 		} else {
 			// Warn when createOrAlter is explicitly enabled on an unsupported resource type.
@@ -960,7 +955,7 @@ func (r *GenericReconciler[T, S, D]) reconcileUpdate(ctx context.Context, obj T,
 
 			logger.V(1).Info("executing Snowflake ALTER", "resource", resName, "name", obj.GetSpecName(), "isDrift", isDrift)
 
-			if err := r.executeSnowflakeOp(ctx, opCtx, obj, "alter", "alter", func() error {
+			if err := r.executeSnowflakeOp(ctx, obj, "alter", "alter", func() error {
 				return r.Adapter.Alter(opCtx, svc, alterOpts)
 			}); err != nil {
 				if snowflake.IsTerminalError(err) {
@@ -972,25 +967,47 @@ func (r *GenericReconciler[T, S, D]) reconcileUpdate(ctx context.Context, obj T,
 		}
 
 		altered = true
+		if cmp != nil {
+			if err := r.markWrite(ctx, obj, snowplanev1alpha1.BindingVerifying); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		verifyCtx, cancel := context.WithTimeout(ctx, r.getSnowflakeOpTimeout())
+		defer cancel()
+		var reObs *Observation[D]
+		err := sfretry.Do(verifyCtx, sfretry.DefaultOptions(), func() error {
+			var e error
+			reObs, e = r.Adapter.Observe(verifyCtx, svc, id)
+			return e
+		})
+		if err != nil || reObs == nil || !reObs.Exists {
+			if err == nil {
+				err = fmt.Errorf("%s is no longer visible", resName)
+			}
+			err = r.publicFailure(err)
+			msg := fmt.Sprintf("post-alter observation failed: %v", err)
+			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonReconcileError, msg)
+			conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonReconcileError, msg)
+			r.bestEffortPatchStatus(ctx, obj)
+			return ctrl.Result{}, fmt.Errorf("verifying %s update: %w", resName, err)
+		}
+		if cmp != nil {
+			result := r.compare(obj, reObs)
+			if result == nil || result.Outcome != drift.Match {
+				return r.waiting(ctx, obj)
+			}
+		}
+		b := obj.GetCommonStatus().Binding
+		b.Phase = snowplanev1alpha1.BindingManaged
+		b.PendingSince = nil
+		b.VerificationReads = 0
+		r.Adapter.ApplyObservation(obj, reObs)
 
 		// Emit event after successful alter.
 		if isDrift {
 			r.Recorder.Event(obj, corev1.EventTypeNormal, snowplanev1alpha1.ReasonDriftCorrected, fmt.Sprintf("Drift corrected on %s %q", resName, obj.GetSpecName()))
 		} else {
 			r.Recorder.Event(obj, corev1.EventTypeNormal, snowplanev1alpha1.ReasonReconcileSuccess, fmt.Sprintf("%s %q updated", resName, obj.GetSpecName()))
-		}
-
-		// Re-observe after successful alter to pick up Snowflake-applied defaults.
-		var reObs *Observation[D]
-
-		if reObsErr := sfretry.Do(opCtx, sfretry.DefaultOptions(), func() error {
-			var e error
-			reObs, e = r.Adapter.Observe(opCtx, svc, id)
-			return e
-		}); reObsErr != nil {
-			logger.V(1).Info("post-alter re-observe failed; status will refresh on next periodic reconcile", "resource", resName, "error", reObsErr)
-		} else if reObs != nil && reObs.Exists {
-			r.Adapter.ApplyObservation(obj, reObs)
 		}
 	}
 
@@ -1016,10 +1033,7 @@ func (r *GenericReconciler[T, S, D]) reconcileUpdate(ctx context.Context, obj T,
 	return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
 }
 
-// reconcilePostCrashCreate handles the case where CREATE succeeded in Snowflake
-// but the controller crashed before status was committed. The creation-initiated
-// annotation proves we created this resource, so we skip the adoption path and
-// finish the normal post-create setup.
+// reconcilePostCrashCreate completes an acknowledged write after a restart.
 func (r *GenericReconciler[T, S, D]) reconcilePostCrashCreate(ctx context.Context, obj T, statusBase T, obs *Observation[D]) (ctrl.Result, error) {
 	resName := r.Adapter.ResourceName()
 	logger := log.FromContext(ctx)
@@ -1028,11 +1042,12 @@ func (r *GenericReconciler[T, S, D]) reconcilePostCrashCreate(ctx context.Contex
 	r.Adapter.ApplyObservation(obj, obs)
 	conditions.ClearDriftDetected(obj)
 
-	// Late-initialize spec from observed state for post-crash recovery:
-	// Snowflake may have applied defaults (e.g. warehouse size, data retention)
-	// during CREATE that the user didn't specify. Capture them now.
+	// Recover adapter bookkeeping without expanding field-managed intent.
 	r.checkLateInit(obj, obs, logger, resName)
 
+	if err := r.patchMetadata(ctx, obj, statusBase); err != nil {
+		return ctrl.Result{}, err
+	}
 	conditions.SetReady(obj, resName+" created successfully (recovered)")
 	conditions.SetSynced(obj, "Reconciliation complete")
 	obj.SetObservedGeneration(obj.GetGeneration())
@@ -1046,18 +1061,8 @@ func (r *GenericReconciler[T, S, D]) reconcilePostCrashCreate(ctx context.Contex
 	r.Recorder.Event(obj, corev1.EventTypeNormal, snowplanev1alpha1.ReasonCreating,
 		fmt.Sprintf("%s %q create recovered after restart", resName, obj.GetSpecName()))
 
-	// Persist annotation changes (late-initialized, clear creation-initiated)
-	// via a metadata patch first, then status. This ordering ensures the
-	// ResourceVersion stays consistent across both patches.
-	clearCreationInitiated(obj)
-
-	patchTarget := obj.DeepCopyObject().(T)
-	if err := r.Client.Patch(ctx, patchTarget, client.MergeFrom(statusBase.DeepCopyObject().(T))); err != nil {
-		return ctrl.Result{}, fmt.Errorf("patching annotations after post-crash recovery: %w", err)
-	}
-
-	obj.SetResourceVersion(patchTarget.GetResourceVersion())
-
+	obj.GetCommonStatus().Binding.PendingSince = nil
+	obj.GetCommonStatus().Binding.Phase = snowplanev1alpha1.BindingManaged
 	if err := r.patchStatus(ctx, obj); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1068,7 +1073,7 @@ func (r *GenericReconciler[T, S, D]) reconcilePostCrashCreate(ctx context.Contex
 // reconcileAdoptOrReject handles the first reconciliation when the Snowflake
 // resource already exists. Without adoptionPolicy=adopt, this is a Terminal
 // error. With adopt, the reconciler takes over management.
-func (r *GenericReconciler[T, S, D]) reconcileAdoptOrReject(ctx context.Context, obj T, statusBase T, obs *Observation[D]) (ctrl.Result, error) {
+func (r *GenericReconciler[T, S, D]) reconcileAdoptOrReject(ctx context.Context, obj T, statusBase T, obs *Observation[D], target snowplanev1alpha1.ResourceBinding) (ctrl.Result, error) {
 	resName := r.Adapter.ResourceName()
 	logger := log.FromContext(ctx)
 
@@ -1092,35 +1097,42 @@ func (r *GenericReconciler[T, S, D]) reconcileAdoptOrReject(ctx context.Context,
 	// Adoption flow: take over management of the existing resource.
 	logger.Info("adopting existing "+resName, resName, obj.GetSpecName())
 
-	// Ownership conflict detection: before adopting, check whether
-	// another CR in this cluster already manages the same Snowflake resource.
-	id, err := r.Adapter.BuildIdentifier(obj)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("building identifier for adoption: %w", err)
+	hash := ComputeExternalNameHash(target.Identifier)
+
+	// Persist the protected target before reserving it. On a crash local
+	// retention can release a reservation even if adoption never finished.
+	if r.claims != nil {
+		target.Origin = "Adopt"
+		target.Phase = snowplanev1alpha1.BindingExecuting
+		obj.GetCommonStatus().Binding = &target
+		if err := r.patchStatus(ctx, obj); err != nil {
+			return ctrl.Result{}, err
+		}
+		if ok, err := r.reserve(ctx, obj, &target); !ok || err != nil {
+			return ctrl.Result{}, err
+		}
+		statusBase.SetResourceVersion(obj.GetResourceVersion())
 	}
-
-	fqn := id.FullyQualifiedName()
-	hash := ComputeExternalNameHash(fqn)
-
-	if conflict, err := r.checkOwnershipConflict(ctx, obj, hash); err != nil {
-		return ctrl.Result{}, fmt.Errorf("checking ownership conflict during adoption: %w", err)
-	} else if conflict {
-		return ctrl.Result{}, nil // Terminal — do not requeue; ConflictDetected condition is set.
-	}
-
-	// Stamp the ownership label so future adoption attempts by other CRs
-	// will detect the conflict.
+	// The label is for lookup. Only the protected reservation grants exclusivity.
 	setExternalNameLabel(obj, hash)
 
 	r.Adapter.ApplyObservation(obj, obs)
 	conditions.ClearDriftDetected(obj)
 
-	// Late-initialize spec from observed state: fill nil spec fields with
-	// values from the live Snowflake resource. This makes the adopted CR's
-	// spec a complete representation of the managed state, following the
-	// Crossplane late-initialization pattern.
+	// Adapters without a field comparison may initialize omitted values.
 	r.checkLateInit(obj, obs, logger, resName)
 
+	if err := r.patchMetadata(ctx, obj, statusBase); err != nil {
+		return ctrl.Result{}, err
+	}
+	if cmp := obj.GetCommonStatus().Comparison; cmp != nil && cmp.Outcome == drift.Change {
+		target.Origin = "Adopt"
+		target.Phase = snowplanev1alpha1.BindingManaged
+		obj.GetCommonStatus().Binding = &target
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonAdopted, "Adopted, awaiting reconciliation of changed fields")
+		conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonAdopted, "Pending changes")
+		return ctrl.Result{RequeueAfter: time.Second}, r.patchStatus(ctx, obj)
+	}
 	conditions.SetReady(obj, resName+" adopted successfully")
 	conditions.SetSynced(obj, "Reconciliation complete")
 	obj.SetObservedGeneration(obj.GetGeneration())
@@ -1134,15 +1146,9 @@ func (r *GenericReconciler[T, S, D]) reconcileAdoptOrReject(ctx context.Context,
 	r.Recorder.Event(obj, corev1.EventTypeNormal, snowplanev1alpha1.ReasonAdopted, fmt.Sprintf("%s %q adopted from existing Snowflake resource", resName, obj.GetSpecName()))
 	metrics.RecordAdoption(resName)
 
-	// Persist annotation changes (late-initialized) via a metadata patch first.
-	// Use a copy so the in-memory status mutations are preserved for patchStatus.
-	patchTarget := obj.DeepCopyObject().(T)
-	if err := r.Client.Patch(ctx, patchTarget, client.MergeFrom(statusBase.DeepCopyObject().(T))); err != nil {
-		return ctrl.Result{}, fmt.Errorf("patching annotations after adoption: %w", err)
-	}
-
-	obj.SetResourceVersion(patchTarget.GetResourceVersion())
-
+	target.Origin = "Adopt"
+	target.Phase = snowplanev1alpha1.BindingManaged
+	obj.GetCommonStatus().Binding = &target
 	if err := r.patchStatus(ctx, obj); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1159,123 +1165,6 @@ func getAdoptionPolicy[T ManagedResource](obj T) snowplanev1alpha1.AdoptionPolic
 	}
 
 	return snowplanev1alpha1.AdoptionPolicyTypeFailIfExists
-}
-
-func (r *GenericReconciler[T, S, D]) reconcileDelete(ctx context.Context, obj T, svc S, id Identifier) (ctrl.Result, error) {
-	resName := r.Adapter.ResourceName()
-	logger := log.FromContext(ctx)
-
-	ctx, span := otel.Tracer("snowplane").Start(ctx, "Delete/"+resName)
-	defer span.End()
-
-	if !finalizers.Has(obj, r.Adapter.FinalizerName()) {
-		return ctrl.Result{}, nil
-	}
-
-	switch obj.GetDeletionPolicy() {
-	case snowplanev1alpha1.DeletionPolicyOrphan:
-		logger.Info("orphaning "+resName+" in Snowflake", resName, obj.GetSpecName())
-		r.Recorder.Event(obj, corev1.EventTypeNormal, snowplanev1alpha1.ReasonDeleting, fmt.Sprintf("%s %q orphaned", resName, obj.GetSpecName()))
-	case snowplanev1alpha1.DeletionPolicyDelete:
-		// Escape hatch: if a DROP is permanently blocked (e.g., insufficient
-		// privileges), the user can annotate the resource with
-		// abandon-on-delete=true to remove the finalizer without dropping.
-		if snowplanev1alpha1.IsAbandonOnDelete(obj.GetAnnotations()) {
-			abandonMsg := fmt.Sprintf(
-				"Snowflake %s %q abandoned per %s annotation — resource may still exist in Snowflake and require manual cleanup",
-				resName, obj.GetSpecName(), snowplanev1alpha1.AnnotationAbandonOnDelete)
-			logger.Info("abandoning "+resName+" in Snowflake per annotation", resName, obj.GetSpecName())
-			r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonOrphanedResource, abandonMsg)
-			conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonOrphanedResource, abandonMsg)
-			r.bestEffortPatchStatus(ctx, obj)
-			metrics.RecordOrphanedResource(resName)
-		} else {
-			// Default to Delete for safety — unknown values must not silently orphan.
-			logger.Info("dropping "+resName+" from Snowflake", resName, obj.GetSpecName())
-
-			logger.V(1).Info("executing Snowflake DROP", "resource", resName, "name", obj.GetSpecName())
-
-			opCtx, cancel := context.WithTimeout(ctx, r.getSnowflakeOpTimeout())
-			defer cancel()
-
-			// Determine whether to issue a cascading DROP.
-			cascade := snowplanev1alpha1.IsForceDestroy(obj.GetAnnotations())
-
-			if err := metrics.ObserveSnowflakeOp(resName, "drop", func() error {
-				return sfretry.Do(opCtx, sfretry.DefaultOptions(), func() error {
-					if cascade {
-						// Determine cascade support. CascadeDropSupporter
-						// (implemented by BaseAdapter) gives an explicit answer.
-						// Non-BaseAdapter adapters that implement CascadeDropper
-						// are assumed to support cascade.
-						supportsCascade := false
-						if cds, ok := any(r.Adapter).(CascadeDropSupporter); ok {
-							supportsCascade = cds.SupportsCascadeDrop()
-						} else if _, ok := any(r.Adapter).(CascadeDropper[T, S]); ok {
-							supportsCascade = true
-						}
-
-						if supportsCascade {
-							cd := any(r.Adapter).(CascadeDropper[T, S]) // guaranteed by SupportsCascadeDrop
-							logger.Info("cascade DROP requested via force-destroy annotation",
-								"resource", resName, "name", obj.GetSpecName())
-							r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonDeleting,
-								fmt.Sprintf("CASCADE DROP %s %q — all child Snowflake objects will be destroyed", resName, obj.GetSpecName()))
-							return cd.DropCascade(opCtx, svc, id)
-						}
-
-						logger.Info("force-destroy annotation set but resource does not support CASCADE, falling back to standard DROP",
-							"resource", resName, "name", obj.GetSpecName())
-					}
-
-					return r.Adapter.Drop(opCtx, svc, id)
-				})
-			}); err != nil {
-				if !snowflake.IsObjectNotFound(err) && !snowflake.IsObjectNotExistOrNotAuthorized(err) {
-					if snowflake.IsTerminalError(err) {
-						conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDeleteBlocked, fmt.Sprintf("terminal error dropping %s: %v", resName, err))
-						conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonDeleteBlocked, err.Error())
-						r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonDeleteBlocked,
-							fmt.Sprintf("Terminal error dropping %s %q: %v — resolve the issue or set annotation %s=true to abandon",
-								resName, obj.GetSpecName(), err, snowplanev1alpha1.AnnotationAbandonOnDelete))
-					} else {
-						conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDeleting, fmt.Sprintf("failed to drop %s: %v", resName, err))
-						conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonReconcileError, err.Error())
-						r.Recorder.Event(obj, corev1.EventTypeWarning, snowplanev1alpha1.ReasonReconcileError,
-							fmt.Sprintf("Failed to drop %s %q: %v", resName, obj.GetSpecName(), err))
-					}
-
-					r.bestEffortPatchStatus(ctx, obj)
-
-					if snowflake.IsTerminalError(err) {
-						// Terminal — do not requeue. The periodic resync will
-						// retry in case the underlying issue is fixed (e.g.,
-						// privileges granted). The user can also set the
-						// abandon-on-delete annotation to force finalizer removal.
-						return ctrl.Result{}, nil
-					}
-
-					return ctrl.Result{}, err
-				}
-			}
-
-			r.Recorder.Event(obj, corev1.EventTypeNormal, snowplanev1alpha1.ReasonDeleting, fmt.Sprintf("%s %q dropped", resName, obj.GetSpecName()))
-		}
-	}
-
-	// Take a snapshot before removing the finalizer so that MergeFrom
-	// produces a diff containing the removal.
-	patchBase := obj.DeepCopyObject().(T)
-
-	finalizers.Remove(obj, r.Adapter.FinalizerName())
-
-	// Use PATCH for finalizer removal to avoid conflict with concurrent
-	// spec changes.
-	if err := r.Client.Patch(ctx, obj, client.MergeFrom(patchBase)); err != nil {
-		return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
-	}
-
-	return ctrl.Result{}, nil
 }
 
 // reconcileObserveOnly handles the observe-only management policy. It reads
@@ -1310,27 +1199,28 @@ func (r *GenericReconciler[T, S, D]) reconcileObserveOnly(ctx context.Context, o
 	return ctrl.Result{RequeueAfter: r.getRequeueInterval()}, nil
 }
 
-// patchStatus uses Server-Side Apply (SSA) to update the status subresource.
-// SSA eliminates the need for ResourceVersion-based conflict detection and
-// retry loops — the server resolves ownership via managedFields instead.
-// ForceOwnership ensures the controller takes exclusive ownership of .status
-// fields even if another field manager previously owned them.
+// patchStatus uses the resource version read by this reconciliation. A stale
+// worker must never overwrite a later worker's binding or operation fence.
+// Update a copy so the API response cannot undo in-memory adapter resolution.
 func (r *GenericReconciler[T, S, D]) patchStatus(ctx context.Context, obj T) error {
-	// SSA requires TypeMeta (apiVersion + kind) in the patch payload.
-	// controller-runtime's Get() strips TypeMeta from typed objects,
-	// so we must set it explicitly from the GVK resolved at setup time.
-	obj.GetObjectKind().SetGroupVersionKind(r.GVK)
+	copy := obj.DeepCopyObject().(T)
+	if err := r.Client.Status().Update(ctx, copy, client.FieldOwner(StatusFieldOwner)); err != nil {
+		return fmt.Errorf("updating status: %w", err)
+	}
+	obj.SetResourceVersion(copy.GetResourceVersion())
+	return nil
+}
 
-	// SSA patch objects must not contain managedFields — the server
-	// populates them automatically based on the field manager. Objects
-	// obtained via Get() include managedFields, which causes the API
-	// server to reject the patch with "metadata.managedFields must be nil".
-	obj.SetManagedFields(nil)
-
-	return r.Client.SubResource("status").Patch(ctx, obj, client.Apply, //nolint:staticcheck // client.Apply removal requires generated ApplyConfiguration types
-		client.FieldOwner(StatusFieldOwner),
-		client.ForceOwnership,
-	)
+// patchMetadata persists labels and any late-initialized fields without
+// losing resolved status. Conflicting user edits restart reconciliation.
+func (r *GenericReconciler[T, S, D]) patchMetadata(ctx context.Context, obj, base T) error {
+	copy := obj.DeepCopyObject().(T)
+	if err := r.Client.Patch(ctx, copy, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return fmt.Errorf("updating resource: %w", err)
+	}
+	obj.SetResourceVersion(copy.GetResourceVersion())
+	obj.SetGeneration(copy.GetGeneration())
+	return nil
 }
 
 // bestEffortPatchStatus patches status and logs a warning on failure.
@@ -1339,67 +1229,6 @@ func (r *GenericReconciler[T, S, D]) bestEffortPatchStatus(ctx context.Context, 
 	if err := r.patchStatus(ctx, obj); err != nil {
 		log.FromContext(ctx).Error(err, "best-effort status patch failed")
 	}
-}
-
-// injectAllowedRefNamespaces performs a lightweight ProviderConfig lookup to
-// extract AllowedRefNamespaces and inject it into the context. This runs
-// before PreReconcile so that all ref-resolution functions in adapters
-// automatically enforce the restriction without adapter signature changes (H3).
-// On lookup failure (e.g., ProviderConfig not found yet), returns unchanged ctx
-// — the full ResolveClient later will surface the error with proper conditions.
-func (r *GenericReconciler[T, S, D]) injectAllowedRefNamespaces(ctx context.Context, obj T) context.Context {
-	providerRef := obj.GetProviderRef()
-	pcNamespace := obj.GetNamespace()
-
-	if providerRef.Namespace != "" {
-		pcNamespace = providerRef.Namespace
-	}
-
-	pc := &snowplanev1alpha1.ProviderConfig{}
-	pcKey := types.NamespacedName{Namespace: pcNamespace, Name: providerRef.Name}
-
-	if err := r.Client.Get(ctx, pcKey, pc); err != nil {
-		// ProviderConfig may not exist yet — the full ResolveClient will
-		// surface this error later with proper conditions.
-		return ctx
-	}
-
-	if len(pc.Spec.AllowedRefNamespaces) > 0 {
-		return refresolver.WithAllowedRefNamespaces(ctx, pc.Spec.AllowedRefNamespaces)
-	}
-
-	return ctx
-}
-
-// hasCreationInitiated checks whether the creation-initiated annotation is set.
-func hasCreationInitiated[T ManagedResource](obj T) bool {
-	if ann := obj.GetAnnotations(); ann != nil {
-		return ann[snowplanev1alpha1.AnnotationCreationInitiated] == "true"
-	}
-
-	return false
-}
-
-// setCreationInitiated sets the creation-initiated annotation on the object.
-func setCreationInitiated[T ManagedResource](obj T) {
-	ann := obj.GetAnnotations()
-	if ann == nil {
-		ann = make(map[string]string)
-	}
-
-	ann[snowplanev1alpha1.AnnotationCreationInitiated] = "true"
-	obj.SetAnnotations(ann)
-}
-
-// clearCreationInitiated removes the creation-initiated annotation.
-func clearCreationInitiated[T ManagedResource](obj T) {
-	ann := obj.GetAnnotations()
-	if ann == nil {
-		return
-	}
-
-	delete(ann, snowplanev1alpha1.AnnotationCreationInitiated)
-	obj.SetAnnotations(ann)
 }
 
 // setLateInitializedAnnotation sets the late-initialized annotation on the
@@ -1414,24 +1243,25 @@ func setLateInitializedAnnotation[T ManagedResource](obj T) {
 	obj.SetAnnotations(ann)
 }
 
-// executeSnowflakeOp runs a Snowflake operation with retries, metrics, and
+// executeSnowflakeOp runs an acknowledged write attempt once with metrics and
 // standard error handling. On error it sets NotReady/NotSynced conditions,
 // emits events, and attempts a best-effort status patch. The opName is used
 // for metrics (e.g. "create", "alter"), and opVerb for human-readable event
 // messages (e.g. "creating", "altering", "CREATE OR ALTER").
 func (r *GenericReconciler[T, S, D]) executeSnowflakeOp(
 	ctx context.Context,
-	opCtx context.Context,
 	obj T,
 	opName, opVerb string,
 	opFn func() error,
 ) error {
 	resName := r.Adapter.ResourceName()
 
-	if err := metrics.ObserveSnowflakeOp(resName, opName, func() error {
-		return sfretry.Do(opCtx, sfretry.DefaultOptions(), opFn)
-	}); err != nil {
-		// L7: Record Snowflake error code for observability.
+	if b := obj.GetCommonStatus().Binding; b == nil || b.Phase != snowplanev1alpha1.BindingExecuting {
+		return errors.New("missing write intent")
+	}
+	if err := metrics.ObserveSnowflakeOp(resName, opName, opFn); err != nil {
+		err = r.publicFailure(err)
+		// Record Snowflake error code for observability.
 		if code, ok := snowflake.ExtractErrorCode(err); ok {
 			provRef := obj.GetProviderRef()
 			prov := provRef.Name
@@ -1454,7 +1284,7 @@ func (r *GenericReconciler[T, S, D]) executeSnowflakeOp(
 				fmt.Sprintf("Failed to %s %s %q: %v", opVerb, resName, obj.GetSpecName(), err))
 		}
 
-		// L-11: Use matching reason for Synced condition.
+		// Use matching reason for Synced condition.
 		if snowflake.IsTerminalError(err) {
 			conditions.SetNotSynced(obj, snowplanev1alpha1.ReasonTerminalError, err.Error())
 		} else {
@@ -1496,6 +1326,10 @@ func (r *GenericReconciler[T, S, D]) finalizeSpec(ctx context.Context, obj T) er
 // affected. The late-initialized annotation is set only when fields were
 // actually modified.
 func (r *GenericReconciler[T, S, D]) checkLateInit(obj T, obs *Observation[D], logger logr.Logger, resName string) {
+	// A field comparison covers only user intent. Never turn observed defaults into desired values.
+	if obj.GetCommonStatus().Comparison != nil {
+		return
+	}
 	// The any() wrapper is required because Go generics do not allow direct
 	// type assertion from one parameterised interface to another.
 	if li, ok := any(r.Adapter).(LateInitializer[T, D]); ok {
@@ -1510,17 +1344,7 @@ func (r *GenericReconciler[T, S, D]) checkLateInit(obj T, obs *Observation[D], l
 }
 
 // isCreateOrAlter returns true when CREATE OR ALTER should be used.
-// Reads from spec.managementPolicies.createOrAlter (defaults to true).
+// Reads from spec.managementPolicies.createOrAlter (defaults to false).
 func (r *GenericReconciler[T, S, D]) isCreateOrAlter(obj T) bool {
 	return obj.GetManagementPolicies().IsCreateOrAlter()
-}
-
-// isCreateOrAlterUnsupported checks whether an error indicates that the
-// CREATE OR ALTER syntax is not supported by the Snowflake account.
-// Delegates to the shared snowflake.IsCreateOrAlterUnsupported helper
-// which prefers structured error code matching (code 2032), then falls
-// back to targeted string matching for "UNSUPPORTED" and "UNEXPECTED 'OR'"
-// (intentionally excludes generic "SYNTAX ERROR" — see FINDINGS H4).
-func isCreateOrAlterUnsupported(err error) bool {
-	return snowflake.IsCreateOrAlterUnsupported(err)
 }

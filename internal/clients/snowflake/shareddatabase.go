@@ -106,7 +106,7 @@ func NewSharedDatabaseClient(c SQLExecutor) *SharedDatabaseClient {
 func buildCreateSharedDatabaseSQL(opts CreateSharedDatabaseOptions) (string, error) {
 	var b sqlbuilder.Builder
 
-	fmt.Fprintf(&b.Builder, "CREATE DATABASE IF NOT EXISTS %s FROM SHARE %s",
+	fmt.Fprintf(&b.Builder, "CREATE DATABASE %s FROM SHARE %s",
 		opts.Name.FullyQualifiedName(), opts.FromShare)
 
 	if err := b.Err(); err != nil {

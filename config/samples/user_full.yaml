@@ -24,7 +24,7 @@ spec:
   rsaPublicKey:
     name: user-keys
     key: rsa-public-key
-  useRole: SECURITYADMIN
+  useRole: IDENTITY_MANAGER
   deletionPolicy: Delete
   providerRef:
     name: default

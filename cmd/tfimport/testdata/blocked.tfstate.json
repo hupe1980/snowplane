@@ -1,0 +1,84 @@
+{
+  "version": 4,
+  "terraform_version": "1.11.0",
+  "serial": 42,
+  "lineage": "9e89e71c-eb98-4adc-a67d-f924aad030bf",
+  "outputs": {},
+  "resources": [
+    {
+      "module": "module.data[0]",
+      "mode": "managed",
+      "type": "snowflake_database",
+      "name": "one",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "name": "A_B"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.data[0]",
+      "mode": "managed",
+      "type": "snowflake_database",
+      "name": "two",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "name": "A-B"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.data[0]",
+      "mode": "managed",
+      "type": "snowflake_grant_privileges_to_account_role",
+      "name": "reader",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "account_role_name": "ANALYST",
+            "privileges": [
+              "USAGE",
+              ""
+            ],
+            "on_account_object": [
+              {
+                "object_type": "DATABASE",
+                "object_name": "A_B"
+              }
+            ]
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.data[0]",
+      "mode": "managed",
+      "type": "snowflake_unsupported",
+      "name": "other",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "name": "C"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    }
+  ],
+  "check_results": null
+}

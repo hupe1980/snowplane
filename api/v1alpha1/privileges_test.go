@@ -39,3 +39,15 @@ func TestIsKnownPrivilege(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatedPrivilegesAreKnown(t *testing.T) {
+	t.Parallel()
+	for privilege := range validAccountPrivileges {
+		assert.True(t, IsKnownPrivilege(privilege), "global privilege %q", privilege)
+	}
+	for target, privileges := range validObjectPrivileges {
+		for privilege := range privileges {
+			assert.True(t, IsKnownPrivilege(privilege), "%s privilege %q", target, privilege)
+		}
+	}
+}

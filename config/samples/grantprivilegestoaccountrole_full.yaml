@@ -2,16 +2,16 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: GrantPrivilegesToAccountRole
 metadata:
   name: select-on-table
-  namespace: default
+  namespace: snowplane-system
 spec:
   privilege: SELECT
-  on:
+  "on":
     schemaObject:
       objectType: TABLE
       objectName: '"MY_DB"."PUBLIC"."MY_TABLE"'
   accountRole: ANALYST
   withGrantOption: true
-  useRole: SYSADMIN
+  useRole: DATA_ADMIN
   deletionPolicy: Delete
   providerRef:
     name: default

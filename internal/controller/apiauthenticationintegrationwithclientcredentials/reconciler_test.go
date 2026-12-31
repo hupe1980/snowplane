@@ -270,6 +270,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"), newOAuthSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myint", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -301,6 +302,7 @@ func TestReconcile_UpdateCommentChanged(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"), newOAuthSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myint", "default"))
 	require.NoError(t, err)
 
@@ -331,6 +333,7 @@ func TestReconcile_AlterFails(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"), newOAuthSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myint", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "alter failed")
@@ -351,7 +354,9 @@ func TestReconcile_Delete(t *testing.T) {
 	var dropCalled bool
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.APIAuthenticationIntegrationObservation, error) {
+			return &snowflake.APIAuthenticationIntegrationObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "MY_CC_AUTH", name.Name())
 			return nil
@@ -360,6 +365,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"), newOAuthSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myint", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -389,6 +395,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"), newOAuthSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myint", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -414,6 +421,7 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"), newOAuthSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myint", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -445,6 +453,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"), newOAuthSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myint", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

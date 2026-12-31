@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/snowflakedb/gosnowflake"
+	"github.com/snowflakedb/gosnowflake/v2"
 )
 
 // PasswordPolicyAttachmentObservation holds the result of observing a password policy attachment.
@@ -138,10 +138,6 @@ func (c *PasswordPolicyAttachmentClient) Observe(ctx context.Context, id Passwor
 
 	rows, err := c.client.Query(ctx, buildPolicyReferencesSQL(entityName, entityDomain))
 	if err != nil {
-		if IsObjectNotExistOrNotAuthorized(err) || IsSQLCompilationError(err) {
-			return &PasswordPolicyAttachmentObservation{Exists: false}, nil
-		}
-
 		return nil, fmt.Errorf("observing password policy attachment %s: %w", id, err)
 	}
 	defer closeRows(rows)

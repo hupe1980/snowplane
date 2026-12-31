@@ -14,7 +14,7 @@ spec:
     name: my-schema
   warehouseRef:
     name: my-warehouse
-  schedule: "60 MINUTES"
+  schedule: "60 MINUTE"
   sqlStatement: "INSERT INTO TARGET_TABLE SELECT * FROM SOURCE_TABLE"
   providerRef:
     name: default

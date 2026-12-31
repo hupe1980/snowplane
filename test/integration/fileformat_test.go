@@ -18,9 +18,8 @@ import (
 func TestFileFormat_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"ff-db", "FF_DB", "ff-schema", "FF_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -51,7 +50,7 @@ func TestFileFormat_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.FileFormat{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.FileFormat{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -74,9 +73,8 @@ func TestFileFormat_CreateLifecycle(t *testing.T) {
 func TestFileFormat_DeleteWithOrphanPolicy(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"ff-orphan-db", "FF_ORPHAN_DB", "ff-orphan-schema", "FF_ORPHAN_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -121,7 +119,7 @@ func TestFileFormat_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.FileFormat{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.FileFormat{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

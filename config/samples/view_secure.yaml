@@ -9,12 +9,12 @@ spec:
   databaseRef:
     name: analytics-db
   schemaRef:
-    name: public-schema
+    name: raw-schema
   statement: |
     SELECT
-      DATE_TRUNC('MONTH', order_date) AS month,
+      DATE_TRUNC('MONTH', created_at) AS month,
       SUM(total) AS revenue
-    FROM orders
+    FROM ANALYTICS.RAW.ORDERS
     GROUP BY 1
     ORDER BY 1
   secure: true

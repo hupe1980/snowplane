@@ -128,7 +128,7 @@ func (r *GrantPrivilegesToAccountRole) ResolvedAccountRole() string {
 // Returns "ALL PRIVILEGES" when allPrivileges is true.
 func (s *GrantPrivilegesToAccountRoleSpec) ResolvedPrivilege() string {
 	if s.AllPrivileges {
-		return "ALL PRIVILEGES"
+		return allPrivileges
 	}
 
 	return s.Privilege

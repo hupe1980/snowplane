@@ -4,13 +4,9 @@ package schema
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -34,8 +30,6 @@ type Service interface {
 	Observe(ctx context.Context, name snowflake.DatabaseObjectIdentifier) (*snowflake.SchemaObservation, error)
 	Create(ctx context.Context, opts snowflake.CreateSchemaOptions) error
 	Alter(ctx context.Context, opts snowflake.AlterSchemaOptions) error
-	Drop(ctx context.Context, name snowflake.DatabaseObjectIdentifier) error
-	DropCascade(ctx context.Context, name snowflake.DatabaseObjectIdentifier) error
 }
 
 // ServiceFactory creates a Service from a Snowflake client.
@@ -90,12 +84,6 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 		AlterFn: reconciler.MakeAlter(func(ctx context.Context, svc Service, opts *snowflake.AlterSchemaOptions) error {
 			return svc.Alter(ctx, *opts)
 		}),
-		DropFn: reconciler.MakeDrop(func(ctx context.Context, svc Service, id snowflake.DatabaseObjectIdentifier) error {
-			return svc.Drop(ctx, id)
-		}),
-		DropCascadeFn: reconciler.MakeDrop(func(ctx context.Context, svc Service, id snowflake.DatabaseObjectIdentifier) error {
-			return svc.DropCascade(ctx, id)
-		}),
 		ValidateImmutableFn: validateImmutableFields,
 		BuildAlterOptsFn: reconciler.MakeBuildAlterOpts(func(_ context.Context, obj *snowplanev1alpha1.Schema, id snowflake.DatabaseObjectIdentifier, obs *reconciler.Observation[*snowflake.SchemaObservation]) (reconciler.AlterOptions, error) {
 			opts := buildAlterOptions(obj, id, obs.Detail)
@@ -122,30 +110,11 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.Schema{},
-				".spec.databaseRef.name",
-				func(o sigs.Object) []string {
-					sch, ok := o.(*snowplanev1alpha1.Schema)
-					if !ok || sch.Spec.DatabaseRef == nil {
-						return nil
-					}
-
-					return []string{sch.Spec.DatabaseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.databaseRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.SchemaList{} }, ".spec.databaseRef.name", "listing schemas for database watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.Watch(&snowplanev1alpha1.Schema{}, &snowplanev1alpha1.SchemaList{},
+			refresolver.On(&snowplanev1alpha1.Database{}, ".spec.databaseRef.name", func(o *snowplanev1alpha1.Schema) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.DatabaseRef)
+			}),
+		),
 	}
 }
 
@@ -155,18 +124,18 @@ func validateImmutableFields(_ context.Context, schema *snowplanev1alpha1.Schema
 	}
 
 	if schema.Status.ShowOutput != nil {
-		isTransient := schema.Status.ShowOutput.Kind == "TRANSIENT"
+		isTransient := snowflake.HasOption(schema.Status.ShowOutput.Options, "TRANSIENT")
 		if schema.Spec.Transient != isTransient {
 			return fmt.Errorf("spec.transient is immutable after creation (current: %v, desired: %v)", isTransient, schema.Spec.Transient)
 		}
 
-		if schema.Status.ShowOutput.Name != "" && !strings.EqualFold(schema.Spec.Name, schema.Status.ShowOutput.Name) {
+		if schema.Status.ShowOutput.Name != "" && schema.Spec.Name != schema.Status.ShowOutput.Name {
 			return fmt.Errorf("spec.name is immutable after creation (current: %q, desired: %q)", schema.Status.ShowOutput.Name, schema.Spec.Name)
 		}
 
 		if schema.Status.ShowOutput.DatabaseName != "" && schema.Status.DatabaseName != "" {
 			resolvedDB := snowflake.ParseDatabaseNameFromFQN(schema.Status.DatabaseName)
-			if !strings.EqualFold(resolvedDB, schema.Status.ShowOutput.DatabaseName) {
+			if resolvedDB != schema.Status.ShowOutput.DatabaseName {
 				return fmt.Errorf("spec.databaseRef is immutable after creation (current database: %q, resolved: %q)", schema.Status.ShowOutput.DatabaseName, resolvedDB)
 			}
 		}
@@ -311,10 +280,10 @@ func detectDrift(schema *snowplanev1alpha1.Schema, obs *snowflake.SchemaObservat
 
 	if obs.ShowOutput != nil {
 		// Immutable fields — cannot be changed via ALTER.
-		d.CompareStringValueFold("NAME", schema.Spec.Name, obs.ShowOutput.Name, true)
-		d.CompareStringValueFold("DATABASE", snowflake.ParseDatabaseNameFromFQN(schema.Status.DatabaseName), obs.ShowOutput.DatabaseName, true)
+		d.CompareStringValue("NAME", schema.Spec.Name, obs.ShowOutput.Name, true)
+		d.CompareStringValue("DATABASE", snowflake.ParseDatabaseNameFromFQN(schema.Status.DatabaseName), obs.ShowOutput.DatabaseName, true)
 
-		isTransient := obs.ShowOutput.Kind == "TRANSIENT"
+		isTransient := snowflake.HasOption(obs.ShowOutput.Options, "TRANSIENT")
 		d.CompareBoolValue("TRANSIENT", schema.Spec.Transient, isTransient, true)
 
 		// Mutable fields.

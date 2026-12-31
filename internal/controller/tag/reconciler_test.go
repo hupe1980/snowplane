@@ -264,6 +264,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, tag, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, tag, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytag", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -272,10 +273,11 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 func TestReconcile_UpdateWithChanges(t *testing.T) {
 	t.Parallel()
 
-	// Tag supports CreateOrAlter (defaults to true), so updates use
+	// Tag supports CreateOrAlter (explicitly enabled), so updates use
 	// the Create path with CREATE OR ALTER semantics, not Alter.
 	tag := newTestTag("mytag", "default")
 	tag.Finalizers = []string{finalizerName}
+	tag.Spec.ManagementPolicies.CreateOrAlter = testutil.Ptr(true)
 	tag.Status.ObservedGeneration = 1
 	tag.Generation = 2
 	tag.Spec.Comment = testutil.Ptr("updated")
@@ -301,6 +303,7 @@ func TestReconcile_UpdateWithChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, tag, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, tag, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytag", "default"))
 	require.NoError(t, err)
 	assert.True(t, createCalled, "expected CREATE OR ALTER path for tag updates")
@@ -320,7 +323,9 @@ func TestReconcile_Delete(t *testing.T) {
 	var dropCalled bool
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.TagObservation, error) {
+			return &snowflake.TagObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "COST_CENTER", name.Name())
 			return nil
@@ -329,6 +334,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, tag, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, tag, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytag", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -360,6 +366,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, tag, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, tag, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytag", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

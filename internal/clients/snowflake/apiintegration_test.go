@@ -25,7 +25,7 @@ func TestBuildCreateAPIIntegrationSQL(t *testing.T) {
 
 		sql, err := buildCreateAPIIntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, sql, `CREATE API INTEGRATION IF NOT EXISTS "my_api"`)
+		assert.Contains(t, sql, `CREATE API INTEGRATION "my_api"`)
 		assert.Contains(t, sql, `API_PROVIDER = aws_api_gateway`)
 		assert.Contains(t, sql, `API_AWS_ROLE_ARN = '`+roleARN+`'`)
 		assert.Contains(t, sql, `API_ALLOWED_PREFIXES = ('https://api.example.com/v1/')`)
@@ -54,7 +54,7 @@ func TestBuildCreateAPIIntegrationSQL(t *testing.T) {
 
 		sql, err := buildCreateAPIIntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, sql, `CREATE API INTEGRATION IF NOT EXISTS "azure_api"`)
+		assert.Contains(t, sql, `CREATE API INTEGRATION "azure_api"`)
 		assert.Contains(t, sql, `API_PROVIDER = azure_api_management`)
 		assert.Contains(t, sql, `AZURE_TENANT_ID = '`+tenantID+`'`)
 		assert.Contains(t, sql, `AZURE_AD_APPLICATION_ID = '`+appID+`'`)

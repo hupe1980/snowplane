@@ -1,16 +1,16 @@
 # View with minimal configuration.
-# The SQL statement defines the view; changing it triggers a CREATE OR REPLACE.
+# Uses the EVENTS table from table_basic.yaml.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: View
 metadata:
   name: my-view
   namespace: snowplane-system
 spec:
-  name: ACTIVE_USERS
+  name: RECENT_EVENTS
   databaseRef:
     name: my-database
   schemaRef:
     name: my-schema
-  statement: "SELECT * FROM users WHERE is_active = TRUE"
+  statement: "SELECT ID, CREATED_AT FROM MY_DATABASE.MY_SCHEMA.EVENTS WHERE CREATED_AT > DATEADD(day, -1, CURRENT_TIMESTAMP())"
   providerRef:
     name: default

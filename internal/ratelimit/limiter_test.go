@@ -396,3 +396,16 @@ func TestNew_NoClamping_WhenQPSZero(t *testing.T) {
 	assert.False(t, cw, "disabled limiter should not wait")
 	assert.False(t, aw, "disabled limiter should not wait")
 }
+
+func TestCanceledRequestDoesNotConsumeBurst(t *testing.T) {
+	t.Parallel()
+	l := New(Options{QPS: 1, Burst: 1, AccountQPS: 1, AccountBurst: 1})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err := l.Wait(ctx, "one", "database")
+	require.ErrorIs(t, err, context.Canceled)
+	cw, aw, err := l.Wait(t.Context(), "one", "database")
+	require.NoError(t, err)
+	require.False(t, cw)
+	require.False(t, aw)
+}

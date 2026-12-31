@@ -94,7 +94,7 @@ func TestBuildCreateDynamicTableSQL(t *testing.T) {
 		}
 		got, err := buildCreateDynamicTableSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, "TARGET_LAG = 'DOWNSTREAM'")
+		assert.Contains(t, got, "TARGET_LAG = DOWNSTREAM")
 	})
 }
 
@@ -370,4 +370,22 @@ func TestCreateDynamicTableOptions_Validate_MultipleErrors(t *testing.T) {
 	assert.Contains(t, err.Error(), "query")
 	assert.Contains(t, err.Error(), "target lag")
 	assert.Contains(t, err.Error(), "warehouse")
+}
+
+func TestDynamicTableDefinitionAndTargetedChanges(t *testing.T) {
+	t.Parallel()
+	id := NewSchemaObjectIdentifier("DB", "SCH", "DT")
+	comment, lag := "test", "downstream"
+	sql, err := buildCreateDynamicTableSQL(CreateDynamicTableOptions{
+		Name: id, UseCreateOrAlter: true, Transient: true, TargetLag: lag, Warehouse: "WH", Query: "SELECT id FROM src", Comment: &comment, ClusterBy: []string{"id"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `CREATE OR ALTER TRANSIENT DYNAMIC TABLE "DB"."SCH"."DT" TARGET_LAG = DOWNSTREAM WAREHOUSE = "WH" CLUSTER BY (id) COMMENT = 'test' AS SELECT id FROM src`, sql)
+	changes := AlterDynamicTableOptions{Name: id, TargetLag: &lag, ClusterBy: []string{"id"}}
+	stmts, err := buildAlterDynamicTableStatements(changes)
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER DYNAMIC TABLE "DB"."SCH"."DT" SET TARGET_LAG = DOWNSTREAM`, `ALTER DYNAMIC TABLE "DB"."SCH"."DT" CLUSTER BY (id)`}, stmts)
+	query := AlterDynamicTableOptions{Name: id, QueryChanged: true}
+	require.True(t, query.HasChanges())
+	require.ErrorContains(t, query.Validate(), "CREATE OR ALTER")
 }

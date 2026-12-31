@@ -9,5 +9,5 @@ spec:
   objectType: DATABASE
   objectName: '"ANALYTICS"'
   accountRoleRef:
-    name: analyst-role
+    name: data-analyst-role
   currentGrantsBehavior: COPY

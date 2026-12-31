@@ -22,6 +22,7 @@ type DynamicTableObservation struct {
 
 // CreateDynamicTableOptions holds the parameters for creating a dynamic table.
 type CreateDynamicTableOptions struct {
+	UseCreateOrAlter           bool
 	Name                       SchemaObjectIdentifier
 	Query                      string
 	TargetLag                  string
@@ -79,7 +80,10 @@ func (o *CreateDynamicTableOptions) Validate() error {
 
 // AlterDynamicTableOptions holds the parameters for altering a dynamic table.
 type AlterDynamicTableOptions struct {
-	Name SchemaObjectIdentifier
+	// QueryChanged prevents a query update from falling back to an ALTER
+	// that can only change table properties.
+	QueryChanged bool
+	Name         SchemaObjectIdentifier
 
 	// TargetLag is the new target lag value.
 	TargetLag *string
@@ -108,6 +112,10 @@ type AlterDynamicTableOptions struct {
 
 // Validate checks the AlterDynamicTableOptions for validity.
 func (o *AlterDynamicTableOptions) Validate() error {
+	if o.QueryChanged {
+		return fmt.Errorf("a dynamic table query change requires CREATE OR ALTER support")
+	}
+
 	if !ValidObjectIdentifier(o.Name) {
 		return fmt.Errorf("dynamic table name is required")
 	}
@@ -117,7 +125,7 @@ func (o *AlterDynamicTableOptions) Validate() error {
 
 // HasChanges reports whether any fields are set for alteration.
 func (o *AlterDynamicTableOptions) HasChanges() bool {
-	return o.TargetLag != nil || o.Warehouse != nil || o.Comment != nil ||
+	return o.QueryChanged || o.TargetLag != nil || o.Warehouse != nil || o.Comment != nil ||
 		len(o.ClusterBy) > 0 || o.UnsetClusterBy ||
 		o.DataRetentionTimeInDays != nil || o.MaxDataExtensionTimeInDays != nil ||
 		len(o.UnsetFields) > 0
@@ -133,27 +141,26 @@ func NewDynamicTableClient(c SQLExecutor) *DynamicTableClient {
 	return &DynamicTableClient{client: c}
 }
 
-// buildCreateDynamicTableSQL builds the CREATE DYNAMIC TABLE SQL statement.
-//
-// We use plain CREATE (not CREATE OR REPLACE) to match the Terraform provider's
-// default-safe approach. Snowflake does not support CREATE DYNAMIC TABLE IF NOT
-// EXISTS, so a plain CREATE will fail loudly if the table already exists — this
-// is preferable to silently replacing it. The reconciler guards calls to Create
-// by first checking Observe to confirm the object does not exist.
+func targetLagSQL(value string) string {
+	if strings.EqualFold(value, "DOWNSTREAM") {
+		return "DOWNSTREAM"
+	}
+	return "'" + sqlbuilder.EscapeString(value) + "'"
+}
+
 func buildCreateDynamicTableSQL(opts CreateDynamicTableOptions) (string, error) {
 	var b sqlbuilder.Builder
-
-	if opts.Transient {
-		b.WriteString("CREATE TRANSIENT DYNAMIC TABLE ")
-	} else {
-		b.WriteString("CREATE DYNAMIC TABLE ")
+	b.WriteString("CREATE ")
+	if opts.UseCreateOrAlter {
+		b.WriteString("OR ALTER ")
 	}
-
+	if opts.Transient {
+		b.WriteString("TRANSIENT ")
+	}
+	b.WriteString("DYNAMIC TABLE ")
 	b.WriteString(opts.Name.FullyQualifiedName())
-
-	b.WriteString(" TARGET_LAG = '")
-	b.WriteString(sqlbuilder.EscapeString(opts.TargetLag))
-	b.WriteString("'")
+	b.WriteString(" TARGET_LAG = ")
+	b.WriteString(targetLagSQL(opts.TargetLag))
 
 	b.WriteString(" WAREHOUSE = ")
 	b.WriteString(sqlbuilder.QuoteIdentifier(opts.Warehouse))
@@ -167,8 +174,6 @@ func buildCreateDynamicTableSQL(opts CreateDynamicTableOptions) (string, error) 
 		b.WriteString(" INITIALIZE = ")
 		b.WriteString(*opts.Initialize)
 	}
-
-	b.SetString("COMMENT", opts.Comment)
 
 	if len(opts.ClusterBy) > 0 {
 		b.WriteString(" CLUSTER BY (")
@@ -184,6 +189,7 @@ func buildCreateDynamicTableSQL(opts CreateDynamicTableOptions) (string, error) 
 	b.SetInt32("DATA_RETENTION_TIME_IN_DAYS", opts.DataRetentionTimeInDays)
 	b.SetInt32("MAX_DATA_EXTENSION_TIME_IN_DAYS", opts.MaxDataExtensionTimeInDays)
 
+	b.SetString("COMMENT", opts.Comment)
 	b.WriteString(" AS ")
 	b.WriteString(opts.Query)
 
@@ -221,8 +227,8 @@ func buildAlterDynamicTableStatements(opts AlterDynamicTableOptions) ([]string, 
 
 	// Target lag uses a dedicated SET syntax.
 	if opts.TargetLag != nil {
-		stmt := fmt.Sprintf("ALTER DYNAMIC TABLE %s SET TARGET_LAG = '%s'",
-			fqn, sqlbuilder.EscapeString(*opts.TargetLag))
+		stmt := fmt.Sprintf("ALTER DYNAMIC TABLE %s SET TARGET_LAG = %s",
+			fqn, targetLagSQL(*opts.TargetLag))
 		stmts = append(stmts, stmt)
 	}
 
@@ -240,9 +246,9 @@ func buildAlterDynamicTableStatements(opts AlterDynamicTableOptions) ([]string, 
 		stmts = append(stmts, stmt)
 	}
 
-	// ClusterBy uses SET/UNSET syntax.
+	// Clustering uses a dedicated clause.
 	if len(opts.ClusterBy) > 0 {
-		stmt := fmt.Sprintf("ALTER DYNAMIC TABLE %s SET CLUSTER BY (%s)",
+		stmt := fmt.Sprintf("ALTER DYNAMIC TABLE %s CLUSTER BY (%s)",
 			fqn, strings.Join(opts.ClusterBy, ", "))
 		stmts = append(stmts, stmt)
 	} else if opts.UnsetClusterBy {
@@ -330,7 +336,7 @@ func (d *DynamicTableClient) ShowByID(ctx context.Context, name SchemaObjectIden
 	}
 	defer closeRows(rows)
 
-	return scanDynamicTableShowOutput(rows, name.Name())
+	return scanDynamicTableShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a DynamicTableObservation.
@@ -351,8 +357,8 @@ func (d *DynamicTableClient) Observe(ctx context.Context, name SchemaObjectIdent
 }
 
 // scanDynamicTableShowOutput scans SHOW DYNAMIC TABLES results for a matching row.
-func scanDynamicTableShowOutput(rows *sql.Rows, name string) (*v1alpha1.DynamicTableShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.DynamicTableShowOutput, error) {
+func scanDynamicTableShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.DynamicTableShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.DynamicTableShowOutput, error) {
 		return &v1alpha1.DynamicTableShowOutput{
 			CreatedOn:       m["created_on"],
 			Name:            m["name"],

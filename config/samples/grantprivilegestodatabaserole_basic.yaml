@@ -2,10 +2,10 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: GrantPrivilegesToDatabaseRole
 metadata:
   name: usage-to-dbrole
-  namespace: default
+  namespace: snowplane-system
 spec:
   privilege: USAGE
-  on:
+  "on":
     database: MY_DB
   databaseRole: '"MY_DB"."DATA_ANALYST"'
   providerRef:

@@ -21,7 +21,7 @@ func TestBuildCreateStorageIntegrationAzureSQL(t *testing.T) {
 
 		got, err := buildCreateStorageIntegrationAzureSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE STORAGE INTEGRATION IF NOT EXISTS "MY_AZURE_INT"`)
+		assert.Contains(t, got, `CREATE STORAGE INTEGRATION "MY_AZURE_INT"`)
 		assert.Contains(t, got, "TYPE = 'EXTERNAL_STAGE'")
 		assert.Contains(t, got, "STORAGE_PROVIDER = 'AZURE'")
 		assert.Contains(t, got, "AZURE_TENANT_ID = 'my-tenant-id'")

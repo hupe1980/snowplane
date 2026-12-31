@@ -46,6 +46,7 @@ type ManagedResource interface {
 	SetCreateOrAlter(v *bool)
 
 	// Status accessors.
+	GetCommonStatus() *snowplanev1alpha1.CommonStatus
 	GetObservedGeneration() int64
 	SetObservedGeneration(int64)
 	GetLastAppliedSpecHash() string
@@ -82,26 +83,8 @@ type Observation[D any] struct {
 	Detail D
 }
 
-// ResourceAdapter encapsulates all resource-specific behaviour for the generic
-// reconciler. Each managed resource type (Database, Schema, Warehouse, User,
-// AccountRole) implements this interface.
-//
-// The interface follows the Interface Segregation Principle: only the 14 core
-// methods that every adapter must implement are required. Optional behaviours
-// (PreReconcile, SetupWatches, PostCreate, PostUpdate, SupportsCreateOrAlter)
-// are expressed as separate interfaces that adapters opt into. The reconciler
-// detects these via type assertions, applying sensible defaults when absent.
-// This eliminates the trivial no-op implementations that most adapters
-// previously required.
-//
-// Type parameters:
-//   - T: the CRD type (e.g. *snowplanev1alpha1.Database)
-//   - S: the Snowflake CRUD service interface (e.g. database.Service)
-//   - D: the resource-specific observation detail type (e.g. *snowflake.DatabaseObservation)
-//
-// Using type parameters for S and D eliminates runtime type assertions in
-// every adapter method. A wrong service or observation type is now a
-// compile-time error instead of a runtime panic.
+// ResourceAdapter connects a managed resource T to its Snowflake service S
+// and observation details D. Separate interfaces provide optional hooks.
 type ResourceAdapter[T ManagedResource, S any, D any] interface {
 	// ResourceName returns the controller name (e.g. "database").
 	ResourceName() string
@@ -155,7 +138,7 @@ type ResourceAdapter[T ManagedResource, S any, D any] interface {
 
 // PreReconciler is an optional interface for adapters that need to run
 // resource-specific setup before the main reconciliation state machine.
-// Schema uses this to resolve databaseRef; Grant and RoleAssignment adapters
+// Keep resolution repeatable and read-only. Schema resolves databaseRef. Grant and RoleAssignment adapters
 // use it to resolve role and target references.
 // Default when absent: skip (no pre-reconcile step).
 type PreReconciler[T ManagedResource] interface {
@@ -170,16 +153,15 @@ type WatchConfigurer interface {
 	SetupWatches() SetupWatchesFunc
 }
 
-// PostCreateHook is an optional interface for adapters that need to run
-// resource-specific logic after a successful create, before the status patch.
+// PostCreateHook updates local bookkeeping after creation, recovery or adoption.
+// It may repeat after a failed status write. Never dispatch external work here.
 // Default when absent: no-op.
 type PostCreateHook[T ManagedResource] interface {
 	PostCreate(obj T)
 }
 
-// PostUpdateHook is an optional interface for adapters that need to run
-// resource-specific logic after a successful update, before the final status
-// patch. "altered" indicates whether an ALTER was issued. alterOpts are the
+// PostUpdateHook updates local bookkeeping, including on no-op passes.
+// External actions do not belong in this callback. "altered" indicates whether an ALTER was issued. alterOpts are the
 // options returned by BuildAlterOptions; adapters read per-reconciliation
 // values from them (e.g. password hash, resource constraint) instead of
 // storing mutable state on the adapter struct.
@@ -188,32 +170,10 @@ type PostUpdateHook[T ManagedResource] interface {
 	PostUpdate(obj T, altered bool, alterOpts AlterOptions)
 }
 
-// CreateOrAlterSupporter is an optional interface for adapters whose resource
-// type supports the CREATE OR ALTER SQL syntax. When implemented (returning
-// true) and spec.managementPolicies.createOrAlter is true (the default), the
-// reconciler uses a single CREATE OR ALTER statement for both create and update
-// paths. Default when absent: CREATE OR ALTER is not supported.
+// CreateOrAlterSupporter declares support for full definitions. Users must
+// explicitly enable spec.managementPolicies.createOrAlter on the resource.
 type CreateOrAlterSupporter interface {
 	SupportsCreateOrAlter() bool
-}
-
-// CascadeDropSupporter indicates whether an adapter genuinely supports
-// CASCADE drops. BaseAdapter always satisfies CascadeDropper (for Go
-// interface compatibility) but returns false from SupportsCascadeDrop()
-// when DropCascadeFn is nil. Non-BaseAdapter adapters that implement
-// CascadeDropper are assumed to support cascade.
-type CascadeDropSupporter interface {
-	SupportsCascadeDrop() bool
-}
-
-// CascadeDropper is an optional interface for adapters whose Snowflake
-// resource supports DROP … CASCADE. When implemented and the force-destroy
-// annotation is set on the CR, the reconciler calls DropCascade instead of
-// Drop. Only resources where Snowflake DDL supports CASCADE (Database,
-// Schema) should implement this.
-// Default when absent: force-destroy annotation is ignored and standard Drop is used.
-type CascadeDropper[T ManagedResource, S any] interface {
-	DropCascade(ctx context.Context, svc S, id Identifier) error
 }
 
 // LateInitializer is an optional interface for adapters that fill unset
@@ -238,9 +198,9 @@ type LateInitializer[T ManagedResource, D any] interface {
 // databaseName/schemaName strings, eliminating the need for per-adapter
 // PreFlightCheckFn closures in the common case.
 type ScopedResource interface {
-	// GetScopeDatabaseName returns status.databaseName (the resolved database FQN).
+	// GetScopeDatabaseName returns the database subject or its resolved parent.
 	GetScopeDatabaseName() string
-	// GetScopeSchemaName returns status.schemaName (the resolved schema FQN), or "" for database-only resources.
+	// GetScopeSchemaName returns the schema subject or its resolved parent, or "" for database-only resources.
 	GetScopeSchemaName() string
 	// GetSpecDatabaseRef returns spec.databaseRef (nil when using raw name).
 	GetSpecDatabaseRef() *snowplanev1alpha1.ObjectReference

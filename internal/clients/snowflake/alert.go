@@ -254,7 +254,7 @@ func (a *AlertClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier)
 	}
 	defer closeRows(rows)
 
-	return scanAlertShowOutput(rows, name.Name())
+	return scanAlertShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into an AlertObservation.
@@ -275,8 +275,8 @@ func (a *AlertClient) Observe(ctx context.Context, name SchemaObjectIdentifier) 
 }
 
 // scanAlertShowOutput scans SHOW ALERTS results for a matching row.
-func scanAlertShowOutput(rows *sql.Rows, name string) (*v1alpha1.AlertShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.AlertShowOutput, error) {
+func scanAlertShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.AlertShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.AlertShowOutput, error) {
 		return &v1alpha1.AlertShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

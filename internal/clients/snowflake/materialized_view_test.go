@@ -19,21 +19,7 @@ func TestBuildCreateMaterializedViewSQL(t *testing.T) {
 		}
 		sql, err := buildCreateMaterializedViewSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE MATERIALIZED VIEW IF NOT EXISTS "DB"."SCH"."MV1" AS SELECT col1, col2 FROM my_table`, sql)
-	})
-
-	t.Run("WithOrReplace", func(t *testing.T) {
-		t.Parallel()
-
-		opts := CreateMaterializedViewOptions{
-			Name:      NewSchemaObjectIdentifier("DB", "SCH", "MV1"),
-			Statement: "SELECT col1 FROM my_table",
-			OrReplace: true,
-		}
-		sql, err := buildCreateMaterializedViewSQL(opts)
-		require.NoError(t, err)
-		assert.Contains(t, sql, "CREATE OR REPLACE")
-		assert.NotContains(t, sql, "IF NOT EXISTS")
+		assert.Equal(t, `CREATE MATERIALIZED VIEW "DB"."SCH"."MV1" AS SELECT col1, col2 FROM my_table`, sql)
 	})
 
 	t.Run("WithSecure", func(t *testing.T) {
@@ -86,11 +72,10 @@ func TestBuildCreateMaterializedViewSQL(t *testing.T) {
 			Secure:    true,
 			Comment:   &comment,
 			ClusterBy: []string{"col1"},
-			OrReplace: true,
 		}
 		sql, err := buildCreateMaterializedViewSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, sql, "CREATE OR REPLACE SECURE MATERIALIZED VIEW")
+		assert.Contains(t, sql, "CREATE SECURE MATERIALIZED VIEW")
 		assert.Contains(t, sql, "COMMENT = 'full options'")
 		assert.Contains(t, sql, "CLUSTER BY (col1)")
 		assert.Contains(t, sql, "AS SELECT col1, col2 FROM my_table")

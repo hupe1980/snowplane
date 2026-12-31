@@ -28,7 +28,7 @@ import (
 // Pre-flight integration tests
 //
 // These tests exercise the auto pre-flight mechanism at the reconciler level.
-// They use *Schema (a ScopedResource — database-only scoped) to verify that
+// They use *Schema (a resource with a database parent) to verify that
 // the reconciler automatically checks database existence when raw
 // databaseName is used.
 //
@@ -329,11 +329,11 @@ func TestPreFlight_RefBased_Skipped(t *testing.T) {
 	assert.False(t, queryCalled, "pre-flight should not query Snowflake when databaseRef is set")
 }
 
-// TestPreFlight_NonScopedResource_Bypassed verifies that non-ScopedResource
+// TestPreFlight_NoParents_Bypassed verifies that parentless
 // types (e.g. Database, AccountRole) skip pre-flight entirely. This is already
 // implicitly tested by every Database test in reconciler_test.go, but this test
 // makes the contract explicit.
-func TestPreFlight_NonScopedResource_Bypassed(t *testing.T) {
+func TestPreFlight_NoParents_Bypassed(t *testing.T) {
 	t.Parallel()
 
 	db := newTestDB()
@@ -347,7 +347,7 @@ func TestPreFlight_NonScopedResource_Bypassed(t *testing.T) {
 		},
 	}
 
-	// Use Database (non-ScopedResource) via the existing buildTestReconciler.
+	// Use Database (parentless) via the existing buildTestReconciler.
 	factory := clientfactory.NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
 		return sfClient, nil
 	})
@@ -368,5 +368,5 @@ func TestPreFlight_NonScopedResource_Bypassed(t *testing.T) {
 
 	_, _ = r.Reconcile(context.Background(), reconcileReq())
 
-	assert.False(t, queryCalled, "pre-flight should not run for non-ScopedResource types")
+	assert.False(t, queryCalled, "pre-flight should not run for parentless types")
 }

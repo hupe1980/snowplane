@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: SecondaryConnection
 metadata:
   name: my-secondary-connection
+  namespace: snowplane-system
 spec:
   providerRef:
     name: default

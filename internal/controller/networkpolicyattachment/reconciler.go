@@ -7,10 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
@@ -166,35 +163,11 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.NetworkPolicyAttachment{},
-				npaIndexPolicyRef,
-				func(o sigs.Object) []string {
-					npa, ok := o.(*snowplanev1alpha1.NetworkPolicyAttachment)
-					if !ok || npa.Spec.PolicyRef == nil {
-						return nil
-					}
-
-					return []string{npa.Spec.PolicyRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", npaIndexPolicyRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.NetworkPolicy{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(
-					c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.NetworkPolicyAttachmentList{} },
-					npaIndexPolicyRef,
-					"listing networkpolicyattachments for networkpolicy watch",
-				)),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.Watch(&snowplanev1alpha1.NetworkPolicyAttachment{}, &snowplanev1alpha1.NetworkPolicyAttachmentList{},
+			refresolver.On(&snowplanev1alpha1.NetworkPolicy{}, npaIndexPolicyRef, func(o *snowplanev1alpha1.NetworkPolicyAttachment) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.PolicyRef)
+			}),
+		),
 	}
 }
 

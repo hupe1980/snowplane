@@ -6,10 +6,11 @@
 package integration
 
 import (
+	ctrl "sigs.k8s.io/controller-runtime"
+
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
 	sqlstmtclient "github.com/hupe1980/snowplane/internal/clients/snowflake/sqlstatement"
-	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 // ===================================================================
@@ -185,7 +186,7 @@ func newTestSecretWithAuthCodeGrant(name, sfName, dbRefName, schemaRefName strin
 			DatabaseRef:                 &snowplanev1alpha1.ObjectReference{Name: dbRefName},
 			SchemaRef:                   &snowplanev1alpha1.ObjectReference{Name: schemaRefName},
 			APIAuthentication:           "MY_OAUTH_INT",
-			OAuthRefreshToken:           "token123",
+			OAuthRefreshTokenRef:        snowplanev1alpha1.SecretKeyReference{Name: "workload-credentials", Key: "payload"},
 			OAuthRefreshTokenExpiryTime: "2099-01-01 00:00:00",
 		},
 	}
@@ -200,7 +201,7 @@ func newTestSecretWithBasicAuth(name, sfName, dbRefName, schemaRefName string) *
 			DatabaseRef: &snowplanev1alpha1.ObjectReference{Name: dbRefName},
 			SchemaRef:   &snowplanev1alpha1.ObjectReference{Name: schemaRefName},
 			Username:    "myuser",
-			Password:    "mypass",
+			PasswordRef: snowplanev1alpha1.SecretKeyReference{Name: "workload-credentials", Key: "payload"},
 		},
 	}
 }
@@ -223,11 +224,11 @@ func newTestSecretWithGenericString(name, sfName, dbRefName, schemaRefName strin
 	return &snowplanev1alpha1.SecretWithGenericString{
 		ObjectMeta: ctrl.ObjectMeta{Name: name, Namespace: testNamespace},
 		Spec: snowplanev1alpha1.SecretWithGenericStringSpec{
-			CommonSpec:   snowplanev1alpha1.CommonSpec{ProviderRef: snowplanev1alpha1.ProviderReference{Name: "default-pc"}},
-			Name:         sfName,
-			DatabaseRef:  &snowplanev1alpha1.ObjectReference{Name: dbRefName},
-			SchemaRef:    &snowplanev1alpha1.ObjectReference{Name: schemaRefName},
-			SecretString: "my-secret-value",
+			CommonSpec:      snowplanev1alpha1.CommonSpec{ProviderRef: snowplanev1alpha1.ProviderReference{Name: "default-pc"}},
+			Name:            sfName,
+			DatabaseRef:     &snowplanev1alpha1.ObjectReference{Name: dbRefName},
+			SchemaRef:       &snowplanev1alpha1.ObjectReference{Name: schemaRefName},
+			SecretStringRef: snowplanev1alpha1.SecretKeyReference{Name: "workload-credentials", Key: "payload"},
 		},
 	}
 }

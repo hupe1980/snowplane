@@ -23,7 +23,7 @@ func TestBuildCreateSecondaryDatabaseSQL(t *testing.T) {
 		}
 		sql, err := buildCreateSecondaryDatabaseSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE DATABASE IF NOT EXISTS "MY_REPLICA" AS REPLICA OF myorg.myaccount.MY_PRIMARY`, sql)
+		assert.Equal(t, `CREATE DATABASE "MY_REPLICA" AS REPLICA OF myorg.myaccount.MY_PRIMARY`, sql)
 	})
 
 	t.Run("WithRetentionDays", func(t *testing.T) {

@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/snowflakedb/gosnowflake/v2"
+
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
 )
 
@@ -44,31 +46,24 @@ func NewClient(exec snowflake.SQLExecutor) *Client {
 	return &Client{exec: exec}
 }
 
-// Execute runs the execute SQL. For multi-statement SQL (semicolon-separated),
-// each statement is executed individually.
-func (c *Client) Execute(ctx context.Context, sql string) error {
-	stmts := splitStatements(sql)
-
-	for _, stmt := range stmts {
-		if _, err := c.exec.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("executing SQL statement: %w", err)
-		}
+// Let Snowflake parse quoting, comments and scripting blocks. Pin the
+// statement count even when the session permits batches.
+func (c *Client) run(ctx context.Context, action, statement string) error {
+	ctx = gosnowflake.WithMultiStatement(ctx, 1)
+	if _, err := c.exec.Exec(ctx, statement); err != nil {
+		return fmt.Errorf("%s SQL statement: %w", action, err)
 	}
-
 	return nil
 }
 
-// Revert runs the revert SQL.
-func (c *Client) Revert(ctx context.Context, revertSQL string) error {
-	stmts := splitStatements(revertSQL)
+// Execute submits one statement without splitting the SQL text.
+func (c *Client) Execute(ctx context.Context, statement string) error {
+	return c.run(ctx, "executing", statement)
+}
 
-	for _, stmt := range stmts {
-		if _, err := c.exec.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("reverting SQL statement: %w", err)
-		}
-	}
-
-	return nil
+// Revert submits one cleanup statement.
+func (c *Client) Revert(ctx context.Context, statement string) error {
+	return c.run(ctx, "reverting", statement)
 }
 
 // Observe runs the observe SQL and checks expectations against the result set.
@@ -78,6 +73,7 @@ func (c *Client) Observe(ctx context.Context, observeSQL string, expectations []
 		return &Observation{Exists: false}, nil
 	}
 
+	ctx = gosnowflake.WithMultiStatement(ctx, 1)
 	rows, err := c.exec.Query(ctx, observeSQL)
 	if err != nil {
 		return nil, fmt.Errorf("observe query: %w", err)
@@ -92,10 +88,14 @@ func (c *Client) Observe(ctx context.Context, observeSQL string, expectations []
 
 	var rowCount int32
 
-	matched := len(expectations) == 0 // no expectations → match on any row
+	matched := false
 
 	for rows.Next() {
 		rowCount++
+		if matched || len(expectations) == 0 {
+			matched = true
+			continue
+		}
 
 		// Build a map of column → value for this row.
 		rowValues, err := scanRowToMap(columns, rows)
@@ -104,7 +104,7 @@ func (c *Client) Observe(ctx context.Context, observeSQL string, expectations []
 		}
 
 		// Check if this row satisfies all expectations.
-		if !matched && matchesAllExpectations(rowValues, expectations) {
+		if matchesAllExpectations(rowValues, expectations) {
 			matched = true
 		}
 	}
@@ -158,57 +158,6 @@ func matchesAllExpectations(row map[string]string, expectations []Expectation) b
 	}
 
 	return true
-}
-
-// splitStatements splits a multi-statement SQL string by semicolons,
-// respecting single-quoted string literals so that semicolons inside
-// 'values' are not treated as statement separators. Escaped quotes
-// (”) inside literals are handled correctly.
-//
-// Limitations: does not handle double-quoted identifiers, $$ blocks,
-// or SQL comments containing semicolons. For those cases, use a single
-// statement per SQLStatement resource.
-func splitStatements(sqlInput string) []string {
-	var stmts []string
-	var current strings.Builder
-
-	inQuote := false
-
-	for i := 0; i < len(sqlInput); i++ {
-		ch := sqlInput[i]
-
-		switch {
-		case ch == '\'' && !inQuote:
-			inQuote = true
-			current.WriteByte(ch)
-		case ch == '\'' && inQuote:
-			// Check for escaped quote ('')
-			if i+1 < len(sqlInput) && sqlInput[i+1] == '\'' {
-				current.WriteByte(ch)
-				current.WriteByte(ch)
-				i++ // skip next quote
-			} else {
-				inQuote = false
-				current.WriteByte(ch)
-			}
-		case ch == ';' && !inQuote:
-			stmt := strings.TrimSpace(current.String())
-			if stmt != "" {
-				stmts = append(stmts, stmt)
-			}
-
-			current.Reset()
-		default:
-			current.WriteByte(ch)
-		}
-	}
-
-	// Flush final segment.
-	if stmt := strings.TrimSpace(current.String()); stmt != "" {
-		stmts = append(stmts, stmt)
-	}
-
-	return stmts
 }
 
 // HashSQL returns the hex-encoded SHA-256 hash of a SQL string.

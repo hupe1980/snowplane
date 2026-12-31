@@ -1,0 +1,16 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: ProcedureJavascript
+metadata:
+  name: orders-procedure-javascript
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_PROCEDURE_JAVASCRIPT
+  databaseName: PRODUCT
+  schemaName: ORDERS
+  returns: VARCHAR
+  body: return 'ok';

@@ -8,10 +8,7 @@ import (
 	"strings"
 
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -81,7 +78,15 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 			func(obs *snowflake.SecretObservation) bool { return obs.Exists },
 		),
 		CreateFn: reconciler.MakeCreate(func(ctx context.Context, svc Service, obj *snowplanev1alpha1.SecretWithGenericString, id snowflake.SchemaObjectIdentifier) error {
-			return svc.Create(ctx, buildCreateOptions(obj, id))
+			value, version, err := refresolver.LocalCredential(ctx, c, obj.Namespace, obj.Spec.SecretStringRef)
+			if err != nil {
+				return err
+			}
+			if err := svc.Create(ctx, buildCreateOptions(obj, id, value)); err != nil {
+				return err
+			}
+			obj.Status.CredentialVersion = version
+			return nil
 		}),
 		AlterFn: reconciler.MakeAlter(func(ctx context.Context, svc Service, opts *snowflake.AlterSecretOptions) error {
 			return svc.Alter(ctx, *opts)
@@ -90,10 +95,28 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 			return svc.Drop(ctx, id)
 		}),
 		ValidateImmutableFn: validateImmutableFields,
-		BuildAlterOptsFn: reconciler.MakeBuildAlterOpts(func(_ context.Context, obj *snowplanev1alpha1.SecretWithGenericString, id snowflake.SchemaObjectIdentifier, obs *reconciler.Observation[*snowflake.SecretObservation]) (reconciler.AlterOptions, error) {
+		BuildAlterOptsFn: reconciler.MakeBuildAlterOpts(func(ctx context.Context, obj *snowplanev1alpha1.SecretWithGenericString, id snowflake.SchemaObjectIdentifier, obs *reconciler.Observation[*snowflake.SecretObservation]) (reconciler.AlterOptions, error) {
+			value, version, err := refresolver.LocalCredential(ctx, c, obj.Namespace, obj.Spec.SecretStringRef)
+			if err != nil {
+				return nil, err
+			}
 			opts := buildAlterOptions(obj, id, obs.Detail)
+			hash, err := obj.ComputeSpecHash()
+			if err != nil {
+				return nil, err
+			}
+			if obj.Status.CredentialVersion != version || obj.GetLastAppliedSpecHash() != hash {
+				opts.SecretString = &value
+				opts.CredentialVersion = version
+
+			}
 			return &opts, nil
 		}),
+		PostUpdateFn: func(obj *snowplanev1alpha1.SecretWithGenericString, altered bool, raw reconciler.AlterOptions) {
+			if opts, ok := raw.(*snowflake.AlterSecretOptions); ok && altered && opts.CredentialVersion != "" {
+				obj.Status.CredentialVersion = opts.CredentialVersion
+			}
+		},
 		ApplyObservationFn: func(obj *snowplanev1alpha1.SecretWithGenericString, obs *reconciler.Observation[*snowflake.SecretObservation]) {
 			applyObservation(obj, obs.Detail)
 		},
@@ -121,40 +144,7 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(ctx, &snowplanev1alpha1.SecretWithGenericString{}, ".spec.databaseRef.name",
-				func(o sigs.Object) []string {
-					obj, ok := o.(*snowplanev1alpha1.SecretWithGenericString)
-					if !ok || obj.Spec.DatabaseRef == nil {
-						return nil
-					}
-
-					return []string{obj.Spec.DatabaseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.databaseRef.name: %w", err)
-			}
-
-			if err := mgr.GetFieldIndexer().IndexField(ctx, &snowplanev1alpha1.SecretWithGenericString{}, ".spec.schemaRef.name",
-				func(o sigs.Object) []string {
-					obj, ok := o.(*snowplanev1alpha1.SecretWithGenericString)
-					if !ok || obj.Spec.SchemaRef == nil {
-						return nil
-					}
-
-					return []string{obj.Spec.SchemaRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.schemaRef.name: %w", err)
-			}
-
-			bldr.Watches(&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.SecretWithGenericStringList{} }, ".spec.databaseRef.name", "listing secrets for database watch")))
-			bldr.Watches(&snowplanev1alpha1.Schema{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.SecretWithGenericStringList{} }, ".spec.schemaRef.name", "listing secrets for schema watch")))
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.WatchScope(&snowplanev1alpha1.SecretWithGenericString{}, &snowplanev1alpha1.SecretWithGenericStringList{}),
 	}
 }
 
@@ -209,11 +199,11 @@ func applyObservation(obj *snowplanev1alpha1.SecretWithGenericString, obs *snowf
 	}
 }
 
-func buildCreateOptions(obj *snowplanev1alpha1.SecretWithGenericString, id snowflake.SchemaObjectIdentifier) snowflake.CreateSecretOptions {
+func buildCreateOptions(obj *snowplanev1alpha1.SecretWithGenericString, id snowflake.SchemaObjectIdentifier, value string) snowflake.CreateSecretOptions {
 	return snowflake.CreateSecretOptions{
 		Name:         id,
 		SecretType:   snowflake.SecretTypeGenericString,
-		SecretString: obj.Spec.SecretString,
+		SecretString: value,
 		Comment:      obj.Spec.Comment,
 	}
 }
@@ -224,9 +214,6 @@ func buildAlterOptions(obj *snowplanev1alpha1.SecretWithGenericString, id snowfl
 		SecretType: snowflake.SecretTypeGenericString,
 	}
 	opts.UnsetFields = tracked.ComputeUnset(&obj.Spec, obj.Status.TrackedParameters)
-
-	secretString := obj.Spec.SecretString
-	opts.SecretString = &secretString
 
 	if obj.Spec.Comment != nil {
 		if obs == nil || obs.ShowOutput == nil || *obj.Spec.Comment != obs.ShowOutput.Comment {

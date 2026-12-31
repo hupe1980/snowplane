@@ -8,8 +8,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/types"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
@@ -373,65 +374,30 @@ func grantObservation(privilege, grantedOn, objectName, grantedTo, granteeName s
 // Setup helpers — create prerequisite resources and wait for Ready
 // --------------------------------------------------------------------------
 
-// setupReadyDatabase creates a Database that is Ready, returning a cleanup function.
-// This is a prerequisite for DatabaseRole integration tests.
-func setupReadyDatabase(t *testing.T, dbK8sName, sfDBName string) (dbKey types.NamespacedName, cleanup func()) {
-	t.Helper()
-
-	var dbCreated atomic.Bool
-
-	dbMockSvc.SetObserve(func(_ context.Context, id snowflake.AccountObjectIdentifier) (*snowflake.DatabaseObservation, error) {
-		if id.Name() == sfDBName && dbCreated.Load() {
-			return databaseObservation(sfDBName, "", "SYSADMIN"), nil
-		}
-
-		return &snowflake.DatabaseObservation{Exists: false}, nil
-	})
-
-	dbMockSvc.SetCreate(func(_ context.Context, opts snowflake.CreateDatabaseOptions) error {
-		if opts.Name.Name() == sfDBName {
-			dbCreated.Store(true)
-		}
-
-		return nil
-	})
-
-	db := newTestDatabase(dbK8sName, sfDBName)
-	require.NoError(t, k8sClient.Create(ctx, db))
-
-	dbKey = types.NamespacedName{Name: dbK8sName, Namespace: testNamespace}
-
-	require.Eventually(t, func() bool {
-		var obj snowplanev1alpha1.Database
-		if err := k8sClient.Get(ctx, dbKey, &obj); err != nil {
-			return false
-		}
-
-		return conditions.IsTrue(&obj, snowplanev1alpha1.TypeReady)
-	}, defaultTimeout, defaultInterval, "parent database should become Ready")
-
-	cleanup = func() {
-		dbMockSvc.SetDrop(func(_ context.Context, _ snowflake.AccountObjectIdentifier) error { return nil })
-
-		var d snowplanev1alpha1.Database
-		if err := k8sClient.Get(ctx, dbKey, &d); err == nil {
-			_ = k8sClient.Delete(ctx, &d)
-
-			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, dbKey, &snowplanev1alpha1.Database{}) != nil
-			}, defaultTimeout, defaultInterval)
-		}
-	}
-
-	return dbKey, cleanup
+// A timeout or authorization failure cannot confirm deletion.
+func isDeleted(key client.ObjectKey, obj client.Object) bool {
+	return apierrors.IsNotFound(k8sClient.Get(ctx, key, obj))
 }
 
-// setupReadyDatabaseAndSchema creates a Database and Schema that are both Ready,
-// returning cleanup functions and the keys. This is a common prerequisite for
-// Table, View, and Stage integration tests.
-func setupReadyDatabaseAndSchema(t *testing.T, dbK8sName, sfDBName, schemaK8sName, sfSchemaName string) (
-	dbKey types.NamespacedName, schemaKey types.NamespacedName, cleanup func(),
-) {
+// Register cleanup on creation. Testing runs callbacks in reverse order, so
+// children retain their schema and database until their own finalizers finish.
+func createReadyParent(t *testing.T, parent interface {
+	client.Object
+	conditions.ConditionedObject
+}) {
+	t.Helper()
+	require.NoError(t, k8sClient.Create(ctx, parent))
+	key := client.ObjectKeyFromObject(parent)
+	t.Cleanup(func() {
+		require.NoError(t, client.IgnoreNotFound(k8sClient.Delete(ctx, parent)))
+		require.Eventually(t, func() bool { return isDeleted(key, parent) }, defaultTimeout, defaultInterval, "parent %s should be deleted", key)
+	})
+	require.Eventually(t, func() bool {
+		return k8sClient.Get(ctx, key, parent) == nil && conditions.IsTrue(parent, snowplanev1alpha1.TypeReady)
+	}, defaultTimeout, defaultInterval, "parent %s should become Ready", key)
+}
+
+func setupReadyDatabase(t *testing.T, dbK8sName, sfDBName string) {
 	t.Helper()
 
 	var dbCreated atomic.Bool
@@ -452,19 +418,13 @@ func setupReadyDatabaseAndSchema(t *testing.T, dbK8sName, sfDBName, schemaK8sNam
 		return nil
 	})
 
-	db := newTestDatabase(dbK8sName, sfDBName)
-	require.NoError(t, k8sClient.Create(ctx, db))
+	dbMockSvc.SetDrop(func(_ context.Context, _ snowflake.AccountObjectIdentifier) error { return nil })
+	createReadyParent(t, newTestDatabase(dbK8sName, sfDBName))
+}
 
-	dbKey = types.NamespacedName{Name: dbK8sName, Namespace: testNamespace}
-
-	require.Eventually(t, func() bool {
-		var obj snowplanev1alpha1.Database
-		if err := k8sClient.Get(ctx, dbKey, &obj); err != nil {
-			return false
-		}
-
-		return conditions.IsTrue(&obj, snowplanev1alpha1.TypeReady)
-	}, defaultTimeout, defaultInterval, "parent database should become Ready")
+func setupReadyDatabaseAndSchema(t *testing.T, dbK8sName, sfDBName, schemaK8sName, sfSchemaName string) {
+	t.Helper()
+	setupReadyDatabase(t, dbK8sName, sfDBName)
 
 	var schemaCreated atomic.Bool
 
@@ -482,45 +442,8 @@ func setupReadyDatabaseAndSchema(t *testing.T, dbK8sName, sfDBName, schemaK8sNam
 		return nil
 	})
 
-	schema := newTestSchema(schemaK8sName, sfSchemaName, dbK8sName)
-	require.NoError(t, k8sClient.Create(ctx, schema))
-
-	schemaKey = types.NamespacedName{Name: schemaK8sName, Namespace: testNamespace}
-
-	require.Eventually(t, func() bool {
-		var obj snowplanev1alpha1.Schema
-		if err := k8sClient.Get(ctx, schemaKey, &obj); err != nil {
-			return false
-		}
-
-		return conditions.IsTrue(&obj, snowplanev1alpha1.TypeReady)
-	}, defaultTimeout, defaultInterval, "parent schema should become Ready")
-
-	cleanup = func() {
-		schemaMockSvc.SetDrop(func(_ context.Context, _ snowflake.DatabaseObjectIdentifier) error { return nil })
-
-		var s snowplanev1alpha1.Schema
-		if err := k8sClient.Get(ctx, schemaKey, &s); err == nil {
-			_ = k8sClient.Delete(ctx, &s)
-
-			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, schemaKey, &snowplanev1alpha1.Schema{}) != nil
-			}, defaultTimeout, defaultInterval)
-		}
-
-		dbMockSvc.SetDrop(func(_ context.Context, _ snowflake.AccountObjectIdentifier) error { return nil })
-
-		var d snowplanev1alpha1.Database
-		if err := k8sClient.Get(ctx, dbKey, &d); err == nil {
-			_ = k8sClient.Delete(ctx, &d)
-
-			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, dbKey, &snowplanev1alpha1.Database{}) != nil
-			}, defaultTimeout, defaultInterval)
-		}
-	}
-
-	return dbKey, schemaKey, cleanup
+	schemaMockSvc.SetDrop(func(_ context.Context, _ snowflake.DatabaseObjectIdentifier) error { return nil })
+	createReadyParent(t, newTestSchema(schemaK8sName, sfSchemaName, dbK8sName))
 }
 
 // --------------------------------------------------------------------------
@@ -673,11 +596,12 @@ func streamlitObservation(name, dbName, schemaName, owner, mainFile string) *sno
 	return &snowflake.StreamlitObservation{
 		Exists: true,
 		ShowOutput: &snowplanev1alpha1.StreamlitShowOutput{
-			CreatedOn:    "2024-01-01",
-			Name:         name,
-			DatabaseName: dbName,
-			SchemaName:   schemaName,
-			Owner:        owner,
+			CreatedOn:      "2024-01-01",
+			Name:           name,
+			DatabaseName:   dbName,
+			SchemaName:     schemaName,
+			Owner:          owner,
+			QueryWarehouse: "TEST_WH",
 		},
 		DescribeOutput: &snowplanev1alpha1.StreamlitDescribeOutput{
 			MainFile: mainFile,

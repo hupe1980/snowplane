@@ -1,0 +1,26 @@
+{
+  "reviewID": "sales-42",
+  "uid": "replace-with-app-uid",
+  "resourceVersion": "replace-with-app-resource-version",
+  "checkedAt": 1800000300,
+  "scope": {
+    "account": "PREVIEW123",
+    "region": "AWS_EU_CENTRAL_1",
+    "database": "SANDBOX",
+    "schema": "APPS",
+    "app": "SALES_PREVIEW",
+    "warehouse": "PREVIEW_WH",
+    "mainFile": "App.py",
+    "owner": "PREVIEW_OWNER",
+    "inspector": "PREVIEW_INSPECTOR",
+    "viewerRole": "PREVIEW_VIEWER",
+    "viewerUser": "SALES_TESTER",
+    "fixture": "sales-sanitized-42",
+    "artifactSHA256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "rendered": true,
+  "liveFilesVerified": true,
+  "restrictedRoleVerified": true,
+  "fixtureVerified": true,
+  "productionAccessDenied": true
+}

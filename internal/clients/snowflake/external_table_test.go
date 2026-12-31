@@ -23,7 +23,7 @@ func TestBuildCreateExternalTableSQL(t *testing.T) {
 		}
 		got, err := buildCreateExternalTableSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE EXTERNAL TABLE IF NOT EXISTS "DB"."SCH"."MY_EXT"`)
+		assert.Contains(t, got, `CREATE EXTERNAL TABLE "DB"."SCH"."MY_EXT"`)
 		assert.Contains(t, got, `LOCATION = @DB.SCH.MY_STAGE/path/`)
 		assert.Contains(t, got, `FILE_FORMAT = (TYPE = PARQUET)`)
 	})

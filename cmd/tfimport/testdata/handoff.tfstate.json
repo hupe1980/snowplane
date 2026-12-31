@@ -1,0 +1,133 @@
+{
+  "version": 4,
+  "terraform_version": "1.11.0",
+  "serial": 42,
+  "lineage": "9e89e71c-eb98-4adc-a67d-f924aad030bf",
+  "outputs": {},
+  "resources": [
+    {
+      "module": "module.data[0]",
+      "mode": "managed",
+      "type": "snowflake_schema",
+      "name": "reporting",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "database": "\"Team DB\"",
+            "name": "Reporting",
+            "with_managed_access": "false",
+            "is_transient": "false",
+            "data_retention_time_in_days": 0,
+            "parameters": [],
+            "fully_qualified_name": "\"Team DB\".\"Reporting\""
+          },
+          "sensitive_attributes": [],
+          "index_key": 0
+        }
+      ]
+    },
+    {
+      "module": "module.data[0]",
+      "mode": "managed",
+      "type": "snowflake_database",
+      "name": "team",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "name": "Team DB",
+            "id": "\"Team DB\"",
+            "fully_qualified_name": "\"Team DB\"",
+            "is_transient": false,
+            "comment": "A multiline\ncomment with a colon: and a quote \" retained.",
+            "replace_invalid_characters": false,
+            "data_retention_time_in_days": 0,
+            "replication": [],
+            "parameters": []
+          },
+          "sensitive_attributes": [],
+          "index_key": "team\"quoted"
+        }
+      ]
+    },
+    {
+      "module": "module.data[0]",
+      "mode": "managed",
+      "type": "snowflake_grant_privileges_to_account_role",
+      "name": "reader",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "account_role_name": "\"ANALYST\"",
+            "privileges": [
+              "USAGE",
+              "MONITOR"
+            ],
+            "strict_privilege_management": false,
+            "always_apply": false,
+            "always_apply_trigger": null,
+            "with_grant_option": false,
+            "on_account": false,
+            "on_account_object": [
+              {
+                "object_type": "DATABASE",
+                "object_name": "\"Team DB\""
+              }
+            ],
+            "on_schema": [],
+            "on_schema_object": [],
+            "all_privileges": false
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.data[0]",
+      "mode": "managed",
+      "type": "snowflake_warehouse",
+      "name": "query",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "name": "Query_WH",
+            "warehouse_size": "X-SMALL",
+            "auto_suspend": 0,
+            "auto_resume": "false",
+            "initially_suspended": false,
+            "enable_query_acceleration": "default",
+            "query_acceleration_max_scale_factor": -1,
+            "show_output": [],
+            "parameters": []
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "module": "module.data[0]",
+      "mode": "data",
+      "type": "snowflake_databases",
+      "name": "inventory",
+      "provider": "provider[\"registry.terraform.io/snowflakedb/snowflake\"].team",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "not-exported",
+            "databases": []
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    }
+  ],
+  "check_results": null
+}

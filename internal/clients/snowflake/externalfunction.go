@@ -15,7 +15,7 @@ type ExternalFunctionObservation struct {
 	// Exists indicates whether the external function was found.
 	Exists bool
 
-	// ShowOutput contains the SHOW EXTERNAL FUNCTIONS row.
+	// ShowOutput contains the SHOW USER FUNCTIONS row.
 	ShowOutput *v1alpha1.ExternalFunctionShowOutput
 }
 
@@ -89,16 +89,13 @@ func NewExternalFunctionClient(c SQLExecutor) *ExternalFunctionClient {
 	return &ExternalFunctionClient{client: c}
 }
 
-// buildShowExternalFunctionByIDSQL builds a SHOW EXTERNAL FUNCTIONS LIKE query scoped to a schema.
+// buildShowExternalFunctionByIDSQL builds a SHOW USER FUNCTIONS LIKE query scoped to a schema.
 func buildShowExternalFunctionByIDSQL(name SchemaObjectIdentifier) string {
-	scope := fmt.Sprintf("SCHEMA %s.%s",
-		sqlbuilder.QuoteIdentifier(name.DatabaseName()),
-		sqlbuilder.QuoteIdentifier(name.SchemaName()))
-	return sqlbuilder.ShowLikeIn("EXTERNAL FUNCTIONS", name.Name(), scope)
+	return buildShowFunctionByIDSQL(name)
 }
 
-// ShowByID queries SHOW EXTERNAL FUNCTIONS for a specific function within a schema.
-func (c *ExternalFunctionClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier) (*v1alpha1.ExternalFunctionShowOutput, error) {
+// ShowByID queries SHOW USER FUNCTIONS for a specific function within a schema.
+func (c *ExternalFunctionClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier, argTypes []string) (*v1alpha1.ExternalFunctionShowOutput, error) {
 	if !ValidObjectIdentifier(name) {
 		return nil, NewTerminalError(fmt.Errorf("external function name is required"))
 	}
@@ -109,14 +106,14 @@ func (c *ExternalFunctionClient) ShowByID(ctx context.Context, name SchemaObject
 	}
 	defer closeRows(rows)
 
-	return scanExternalFunctionShowOutput(rows, name.Name())
+	return scanExternalFunctionShowOutput(rows, name, argTypes)
 }
 
 // Observe combines ShowByID into an ExternalFunctionObservation.
-func (c *ExternalFunctionClient) Observe(ctx context.Context, name SchemaObjectIdentifier) (*ExternalFunctionObservation, error) {
-	show, err := c.ShowByID(ctx, name)
+func (c *ExternalFunctionClient) Observe(ctx context.Context, name SchemaObjectIdentifier, argTypes []string) (*ExternalFunctionObservation, error) {
+	show, err := c.ShowByID(ctx, name, argTypes)
 	if err != nil {
-		if IsObjectNotFound(err) || IsObjectNotExistOrNotAuthorized(err) {
+		if IsObjectNotFound(err) {
 			return &ExternalFunctionObservation{Exists: false}, nil
 		}
 
@@ -129,20 +126,21 @@ func (c *ExternalFunctionClient) Observe(ctx context.Context, name SchemaObjectI
 	}, nil
 }
 
-// scanExternalFunctionShowOutput scans SHOW EXTERNAL FUNCTIONS results for a matching row.
-func scanExternalFunctionShowOutput(rows *sql.Rows, name string) (*v1alpha1.ExternalFunctionShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ExternalFunctionShowOutput, error) {
-		return &v1alpha1.ExternalFunctionShowOutput{
-			CreatedOn:      m["created_on"],
-			Name:           m["name"],
-			SchemaName:     m["schema_name"],
-			DatabaseName:   m["database_name"],
-			Language:       m["language"],
-			IsExternalFunc: m["is_external_function"],
-			Arguments:      m["arguments"],
-			Description:    m["description"],
-		}, nil
-	})
+func scanExternalFunctionShowOutput(rows *sql.Rows, name SchemaObjectIdentifier, argTypes []string) (*v1alpha1.ExternalFunctionShowOutput, error) {
+	m, err := scanCallableRow(rows, name, argTypes, externalFunction)
+	if err != nil {
+		return nil, err
+	}
+	return &v1alpha1.ExternalFunctionShowOutput{
+		CreatedOn:      m["created_on"],
+		Name:           m["name"],
+		SchemaName:     m["schema_name"],
+		DatabaseName:   m["catalog_name"],
+		Language:       m["language"],
+		IsExternalFunc: m["is_external_function"],
+		Arguments:      m["arguments"],
+		Description:    m["description"],
+	}, nil
 }
 
 // Create creates an external function in Snowflake.

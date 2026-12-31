@@ -23,7 +23,7 @@ func TestBuildCreateSharedDatabaseSQL(t *testing.T) {
 		}
 		sqlStr, err := buildCreateSharedDatabaseSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE DATABASE IF NOT EXISTS "SHARED_DB" FROM SHARE ab67890.sales_s`, sqlStr)
+		assert.Equal(t, `CREATE DATABASE "SHARED_DB" FROM SHARE ab67890.sales_s`, sqlStr)
 	})
 
 	t.Run("WithOrgAccount", func(t *testing.T) {
@@ -35,7 +35,7 @@ func TestBuildCreateSharedDatabaseSQL(t *testing.T) {
 		}
 		sqlStr, err := buildCreateSharedDatabaseSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE DATABASE IF NOT EXISTS "SHARED_DB" FROM SHARE myorg.myaccount.sales_share`, sqlStr)
+		assert.Equal(t, `CREATE DATABASE "SHARED_DB" FROM SHARE myorg.myaccount.sales_share`, sqlStr)
 	})
 }
 

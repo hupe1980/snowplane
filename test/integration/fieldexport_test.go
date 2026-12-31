@@ -102,7 +102,7 @@ func TestFieldExport_ExportsToConfigMap(t *testing.T) {
 	_ = k8sClient.Delete(ctx, &result)
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, feKey, &snowplanev1alpha1.FieldExport{}) != nil
+		return isDeleted(feKey, &snowplanev1alpha1.FieldExport{})
 	}, defaultTimeout, defaultInterval)
 
 	dbMockSvc.SetDrop(func(_ context.Context, _ snowflake.AccountObjectIdentifier) error { return nil })
@@ -112,7 +112,7 @@ func TestFieldExport_ExportsToConfigMap(t *testing.T) {
 		_ = k8sClient.Delete(ctx, &d)
 
 		require.Eventually(t, func() bool {
-			return k8sClient.Get(ctx, dbKey, &snowplanev1alpha1.Database{}) != nil
+			return isDeleted(dbKey, &snowplanev1alpha1.Database{})
 		}, defaultTimeout, defaultInterval)
 	}
 }
@@ -258,7 +258,7 @@ func TestFieldExport_ExportsToSecret(t *testing.T) {
 		_ = k8sClient.Delete(ctx, &d)
 
 		require.Eventually(t, func() bool {
-			return k8sClient.Get(ctx, dbKey, &snowplanev1alpha1.Database{}) != nil
+			return isDeleted(dbKey, &snowplanev1alpha1.Database{})
 		}, defaultTimeout, defaultInterval)
 	}
 }

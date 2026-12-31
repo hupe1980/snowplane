@@ -279,6 +279,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -312,6 +313,7 @@ func TestReconcile_UpdateCommentChanged(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 
@@ -344,6 +346,7 @@ func TestReconcile_AlterFails(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "alter failed")
@@ -376,6 +379,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.True(t, dropCalled)
@@ -405,6 +409,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.False(t, dropCalled)
@@ -431,6 +436,7 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -466,6 +472,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

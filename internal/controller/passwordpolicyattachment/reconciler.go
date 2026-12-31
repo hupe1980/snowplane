@@ -7,10 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
@@ -166,35 +163,11 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.PasswordPolicyAttachment{},
-				ppaIndexPolicyRef,
-				func(o sigs.Object) []string {
-					ppa, ok := o.(*snowplanev1alpha1.PasswordPolicyAttachment)
-					if !ok || ppa.Spec.PolicyRef == nil {
-						return nil
-					}
-
-					return []string{ppa.Spec.PolicyRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", ppaIndexPolicyRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.PasswordPolicy{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(
-					c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.PasswordPolicyAttachmentList{} },
-					ppaIndexPolicyRef,
-					"listing passwordpolicyattachments for passwordpolicy watch",
-				)),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.Watch(&snowplanev1alpha1.PasswordPolicyAttachment{}, &snowplanev1alpha1.PasswordPolicyAttachmentList{},
+			refresolver.On(&snowplanev1alpha1.PasswordPolicy{}, ppaIndexPolicyRef, func(o *snowplanev1alpha1.PasswordPolicyAttachment) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.PolicyRef)
+			}),
+		),
 	}
 }
 

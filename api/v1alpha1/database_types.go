@@ -51,6 +51,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="self.transient == oldSelf.transient",message="spec.transient is immutable (delete and recreate the resource to change)"
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.useRole) == has(self.useRole) && (!has(self.useRole) || self.useRole == oldSelf.useRole)",message="spec.useRole is immutable (delete and recreate the resource to change)"
 // +kubebuilder:validation:XValidation:rule="!self.name.contains('.')",message="spec.name must not contain dots (dots break fully qualified name resolution)"
+// +kubebuilder:validation:XValidation:rule="!has(self.deletionPolicy) || self.deletionPolicy == 'Orphan'",message="Only Orphan is supported because dropping this parent can remove retained objects"
 type DatabaseSpec struct {
 	CommonSpec `json:",inline"`
 
@@ -111,13 +112,15 @@ type DatabaseSpec struct {
 
 // DatabaseShowOutput mirrors the SHOW DATABASES output stored in status.
 type DatabaseShowOutput struct {
+	// Options includes TRANSIENT on transient databases.
+	Options string `json:"options,omitempty"`
 	// CreatedOn is the timestamp when the database was created.
 	CreatedOn string `json:"createdOn,omitempty"`
 
 	// Name is the database name as returned by Snowflake.
 	Name string `json:"name,omitempty"`
 
-	// Kind is the database kind (STANDARD or TRANSIENT).
+	// Kind reports the object category. Transient status comes from options.
 	Kind string `json:"kind,omitempty"`
 
 	// Comment is the database description.

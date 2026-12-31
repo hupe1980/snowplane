@@ -18,9 +18,8 @@ import (
 func TestDynamicTable_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"dt-db", "DT_DB", "dt-schema", "DT_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -51,7 +50,7 @@ func TestDynamicTable_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.DynamicTable{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.DynamicTable{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -74,9 +73,8 @@ func TestDynamicTable_CreateLifecycle(t *testing.T) {
 func TestDynamicTable_DeleteWithOrphanPolicy(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"dt-orphan-db", "DT_ORPHAN_DB", "dt-orphan-schema", "DT_ORPHAN_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -121,7 +119,7 @@ func TestDynamicTable_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.DynamicTable{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.DynamicTable{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

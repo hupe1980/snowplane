@@ -2,7 +2,14 @@
 
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"strings"
+)
+
+func quotedScope(name string) string {
+	return "\"" + strings.ReplaceAll(name, "\"", "\"\"") + "\""
+}
 
 // ---------------------------------------------------------------------------
 // Database
@@ -18,7 +25,7 @@ func (d *Database) SetConditions(conditions []metav1.Condition) {
 
 func (d *Database) GetDeletionPolicy() DeletionPolicy {
 	if d.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return d.Spec.DeletionPolicy
@@ -50,6 +57,10 @@ func (d *Database) GetManagementPolicies() ManagementPolicies {
 
 func (d *Database) SetCreateOrAlter(val *bool) {
 	d.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (d *Database) GetCommonStatus() *CommonStatus {
+	return &d.Status.CommonStatus
 }
 
 func (d *Database) GetObservedGeneration() int64 {
@@ -100,6 +111,18 @@ func (d *Database) SetTrackedParametersList(val []string) {
 	d.Status.TrackedParameters = val
 }
 
+func (d *Database) GetScopeDatabaseName() string { return quotedScope(d.Spec.Name) }
+
+func (d *Database) GetSpecDatabaseRef() *ObjectReference { return nil }
+
+func (d *Database) GetSpecDatabaseName() *string { return nil }
+
+func (d *Database) GetScopeSchemaName() string { return "" }
+
+func (d *Database) GetSpecSchemaRef() *ObjectReference { return nil }
+
+func (d *Database) GetSpecSchemaName() *string { return nil }
+
 // ---------------------------------------------------------------------------
 // Schema
 // ---------------------------------------------------------------------------
@@ -114,7 +137,7 @@ func (s *Schema) SetConditions(conditions []metav1.Condition) {
 
 func (s *Schema) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -146,6 +169,10 @@ func (s *Schema) GetManagementPolicies() ManagementPolicies {
 
 func (s *Schema) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *Schema) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *Schema) GetObservedGeneration() int64 {
@@ -208,7 +235,7 @@ func (s *Schema) GetSpecDatabaseName() *string {
 	return s.Spec.DatabaseName
 }
 
-func (s *Schema) GetScopeSchemaName() string { return "" }
+func (s *Schema) GetScopeSchemaName() string { return quotedScope(s.Spec.Name) }
 
 func (s *Schema) GetSpecSchemaRef() *ObjectReference { return nil }
 
@@ -228,7 +255,7 @@ func (w *Warehouse) SetConditions(conditions []metav1.Condition) {
 
 func (w *Warehouse) GetDeletionPolicy() DeletionPolicy {
 	if w.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return w.Spec.DeletionPolicy
@@ -260,6 +287,10 @@ func (w *Warehouse) GetManagementPolicies() ManagementPolicies {
 
 func (w *Warehouse) SetCreateOrAlter(val *bool) {
 	w.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (w *Warehouse) GetCommonStatus() *CommonStatus {
+	return &w.Status.CommonStatus
 }
 
 func (w *Warehouse) GetObservedGeneration() int64 {
@@ -324,7 +355,7 @@ func (u *User) SetConditions(conditions []metav1.Condition) {
 
 func (u *User) GetDeletionPolicy() DeletionPolicy {
 	if u.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return u.Spec.DeletionPolicy
@@ -356,6 +387,10 @@ func (u *User) GetManagementPolicies() ManagementPolicies {
 
 func (u *User) SetCreateOrAlter(val *bool) {
 	u.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (u *User) GetCommonStatus() *CommonStatus {
+	return &u.Status.CommonStatus
 }
 
 func (u *User) GetObservedGeneration() int64 {
@@ -420,7 +455,7 @@ func (r *AccountRole) SetConditions(conditions []metav1.Condition) {
 
 func (r *AccountRole) GetDeletionPolicy() DeletionPolicy {
 	if r.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return r.Spec.DeletionPolicy
@@ -452,6 +487,10 @@ func (r *AccountRole) GetManagementPolicies() ManagementPolicies {
 
 func (r *AccountRole) SetCreateOrAlter(val *bool) {
 	r.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (r *AccountRole) GetCommonStatus() *CommonStatus {
+	return &r.Status.CommonStatus
 }
 
 func (r *AccountRole) GetObservedGeneration() int64 {
@@ -516,7 +555,7 @@ func (r *DatabaseRole) SetConditions(conditions []metav1.Condition) {
 
 func (r *DatabaseRole) GetDeletionPolicy() DeletionPolicy {
 	if r.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return r.Spec.DeletionPolicy
@@ -548,6 +587,10 @@ func (r *DatabaseRole) GetManagementPolicies() ManagementPolicies {
 
 func (r *DatabaseRole) SetCreateOrAlter(val *bool) {
 	r.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (r *DatabaseRole) GetCommonStatus() *CommonStatus {
+	return &r.Status.CommonStatus
 }
 
 func (r *DatabaseRole) GetObservedGeneration() int64 {
@@ -630,7 +673,7 @@ func (t *Tag) SetConditions(conditions []metav1.Condition) {
 
 func (t *Tag) GetDeletionPolicy() DeletionPolicy {
 	if t.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return t.Spec.DeletionPolicy
@@ -662,6 +705,10 @@ func (t *Tag) GetManagementPolicies() ManagementPolicies {
 
 func (t *Tag) SetCreateOrAlter(val *bool) {
 	t.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (t *Tag) GetCommonStatus() *CommonStatus {
+	return &t.Status.CommonStatus
 }
 
 func (t *Tag) GetObservedGeneration() int64 {
@@ -750,7 +797,7 @@ func (mp *MaskingPolicy) SetConditions(conditions []metav1.Condition) {
 
 func (mp *MaskingPolicy) GetDeletionPolicy() DeletionPolicy {
 	if mp.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return mp.Spec.DeletionPolicy
@@ -782,6 +829,10 @@ func (mp *MaskingPolicy) GetManagementPolicies() ManagementPolicies {
 
 func (mp *MaskingPolicy) SetCreateOrAlter(val *bool) {
 	mp.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (mp *MaskingPolicy) GetCommonStatus() *CommonStatus {
+	return &mp.Status.CommonStatus
 }
 
 func (mp *MaskingPolicy) GetObservedGeneration() int64 {
@@ -870,7 +921,7 @@ func (rap *RowAccessPolicy) SetConditions(conditions []metav1.Condition) {
 
 func (rap *RowAccessPolicy) GetDeletionPolicy() DeletionPolicy {
 	if rap.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return rap.Spec.DeletionPolicy
@@ -902,6 +953,10 @@ func (rap *RowAccessPolicy) GetManagementPolicies() ManagementPolicies {
 
 func (rap *RowAccessPolicy) SetCreateOrAlter(val *bool) {
 	rap.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (rap *RowAccessPolicy) GetCommonStatus() *CommonStatus {
+	return &rap.Status.CommonStatus
 }
 
 func (rap *RowAccessPolicy) GetObservedGeneration() int64 {
@@ -990,7 +1045,7 @@ func (es *ExternalStage) SetConditions(conditions []metav1.Condition) {
 
 func (es *ExternalStage) GetDeletionPolicy() DeletionPolicy {
 	if es.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return es.Spec.DeletionPolicy
@@ -1022,6 +1077,10 @@ func (es *ExternalStage) GetManagementPolicies() ManagementPolicies {
 
 func (es *ExternalStage) SetCreateOrAlter(val *bool) {
 	es.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (es *ExternalStage) GetCommonStatus() *CommonStatus {
+	return &es.Status.CommonStatus
 }
 
 func (es *ExternalStage) GetObservedGeneration() int64 {
@@ -1110,7 +1169,7 @@ func (is *InternalStage) SetConditions(conditions []metav1.Condition) {
 
 func (is *InternalStage) GetDeletionPolicy() DeletionPolicy {
 	if is.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return is.Spec.DeletionPolicy
@@ -1142,6 +1201,10 @@ func (is *InternalStage) GetManagementPolicies() ManagementPolicies {
 
 func (is *InternalStage) SetCreateOrAlter(val *bool) {
 	is.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (is *InternalStage) GetCommonStatus() *CommonStatus {
+	return &is.Status.CommonStatus
 }
 
 func (is *InternalStage) GetObservedGeneration() int64 {
@@ -1230,7 +1293,7 @@ func (s *StreamOnTable) SetConditions(conditions []metav1.Condition) {
 
 func (s *StreamOnTable) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -1262,6 +1325,10 @@ func (s *StreamOnTable) GetManagementPolicies() ManagementPolicies {
 
 func (s *StreamOnTable) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *StreamOnTable) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *StreamOnTable) GetObservedGeneration() int64 {
@@ -1350,7 +1417,7 @@ func (s *StreamOnView) SetConditions(conditions []metav1.Condition) {
 
 func (s *StreamOnView) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -1382,6 +1449,10 @@ func (s *StreamOnView) GetManagementPolicies() ManagementPolicies {
 
 func (s *StreamOnView) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *StreamOnView) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *StreamOnView) GetObservedGeneration() int64 {
@@ -1470,7 +1541,7 @@ func (s *StreamOnExternalTable) SetConditions(conditions []metav1.Condition) {
 
 func (s *StreamOnExternalTable) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -1502,6 +1573,10 @@ func (s *StreamOnExternalTable) GetManagementPolicies() ManagementPolicies {
 
 func (s *StreamOnExternalTable) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *StreamOnExternalTable) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *StreamOnExternalTable) GetObservedGeneration() int64 {
@@ -1590,7 +1665,7 @@ func (s *StreamOnDirectoryTable) SetConditions(conditions []metav1.Condition) {
 
 func (s *StreamOnDirectoryTable) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -1622,6 +1697,10 @@ func (s *StreamOnDirectoryTable) GetManagementPolicies() ManagementPolicies {
 
 func (s *StreamOnDirectoryTable) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *StreamOnDirectoryTable) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *StreamOnDirectoryTable) GetObservedGeneration() int64 {
@@ -1710,7 +1789,7 @@ func (s *StreamOnDynamicTable) SetConditions(conditions []metav1.Condition) {
 
 func (s *StreamOnDynamicTable) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -1742,6 +1821,10 @@ func (s *StreamOnDynamicTable) GetManagementPolicies() ManagementPolicies {
 
 func (s *StreamOnDynamicTable) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *StreamOnDynamicTable) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *StreamOnDynamicTable) GetObservedGeneration() int64 {
@@ -1830,7 +1913,7 @@ func (t *Task) SetConditions(conditions []metav1.Condition) {
 
 func (t *Task) GetDeletionPolicy() DeletionPolicy {
 	if t.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return t.Spec.DeletionPolicy
@@ -1862,6 +1945,10 @@ func (t *Task) GetManagementPolicies() ManagementPolicies {
 
 func (t *Task) SetCreateOrAlter(val *bool) {
 	t.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (t *Task) GetCommonStatus() *CommonStatus {
+	return &t.Status.CommonStatus
 }
 
 func (t *Task) GetObservedGeneration() int64 {
@@ -1950,7 +2037,7 @@ func (a *Alert) SetConditions(conditions []metav1.Condition) {
 
 func (a *Alert) GetDeletionPolicy() DeletionPolicy {
 	if a.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return a.Spec.DeletionPolicy
@@ -1982,6 +2069,10 @@ func (a *Alert) GetManagementPolicies() ManagementPolicies {
 
 func (a *Alert) SetCreateOrAlter(val *bool) {
 	a.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (a *Alert) GetCommonStatus() *CommonStatus {
+	return &a.Status.CommonStatus
 }
 
 func (a *Alert) GetObservedGeneration() int64 {
@@ -2070,7 +2161,7 @@ func (v *View) SetConditions(conditions []metav1.Condition) {
 
 func (v *View) GetDeletionPolicy() DeletionPolicy {
 	if v.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return v.Spec.DeletionPolicy
@@ -2102,6 +2193,10 @@ func (v *View) GetManagementPolicies() ManagementPolicies {
 
 func (v *View) SetCreateOrAlter(val *bool) {
 	v.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (v *View) GetCommonStatus() *CommonStatus {
+	return &v.Status.CommonStatus
 }
 
 func (v *View) GetObservedGeneration() int64 {
@@ -2190,7 +2285,7 @@ func (t *Table) SetConditions(conditions []metav1.Condition) {
 
 func (t *Table) GetDeletionPolicy() DeletionPolicy {
 	if t.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return t.Spec.DeletionPolicy
@@ -2222,6 +2317,10 @@ func (t *Table) GetManagementPolicies() ManagementPolicies {
 
 func (t *Table) SetCreateOrAlter(val *bool) {
 	t.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (t *Table) GetCommonStatus() *CommonStatus {
+	return &t.Status.CommonStatus
 }
 
 func (t *Table) GetObservedGeneration() int64 {
@@ -2310,7 +2409,7 @@ func (np *NetworkPolicy) SetConditions(conditions []metav1.Condition) {
 
 func (np *NetworkPolicy) GetDeletionPolicy() DeletionPolicy {
 	if np.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return np.Spec.DeletionPolicy
@@ -2342,6 +2441,10 @@ func (np *NetworkPolicy) GetManagementPolicies() ManagementPolicies {
 
 func (np *NetworkPolicy) SetCreateOrAlter(val *bool) {
 	np.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (np *NetworkPolicy) GetCommonStatus() *CommonStatus {
+	return &np.Status.CommonStatus
 }
 
 func (np *NetworkPolicy) GetObservedGeneration() int64 {
@@ -2403,7 +2506,7 @@ func (rm *ResourceMonitor) SetConditions(conditions []metav1.Condition) {
 
 func (rm *ResourceMonitor) GetDeletionPolicy() DeletionPolicy {
 	if rm.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return rm.Spec.DeletionPolicy
@@ -2435,6 +2538,10 @@ func (rm *ResourceMonitor) GetManagementPolicies() ManagementPolicies {
 
 func (rm *ResourceMonitor) SetCreateOrAlter(val *bool) {
 	rm.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (rm *ResourceMonitor) GetCommonStatus() *CommonStatus {
+	return &rm.Status.CommonStatus
 }
 
 func (rm *ResourceMonitor) GetObservedGeneration() int64 {
@@ -2496,7 +2603,7 @@ func (ev *ExternalVolume) SetConditions(conditions []metav1.Condition) {
 
 func (ev *ExternalVolume) GetDeletionPolicy() DeletionPolicy {
 	if ev.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return ev.Spec.DeletionPolicy
@@ -2528,6 +2635,10 @@ func (ev *ExternalVolume) GetManagementPolicies() ManagementPolicies {
 
 func (ev *ExternalVolume) SetCreateOrAlter(val *bool) {
 	ev.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (ev *ExternalVolume) GetCommonStatus() *CommonStatus {
+	return &ev.Status.CommonStatus
 }
 
 func (ev *ExternalVolume) GetObservedGeneration() int64 {
@@ -2589,7 +2700,7 @@ func (sia *StorageIntegrationAWS) SetConditions(conditions []metav1.Condition) {
 
 func (sia *StorageIntegrationAWS) GetDeletionPolicy() DeletionPolicy {
 	if sia.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return sia.Spec.DeletionPolicy
@@ -2621,6 +2732,10 @@ func (sia *StorageIntegrationAWS) GetManagementPolicies() ManagementPolicies {
 
 func (sia *StorageIntegrationAWS) SetCreateOrAlter(val *bool) {
 	sia.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (sia *StorageIntegrationAWS) GetCommonStatus() *CommonStatus {
+	return &sia.Status.CommonStatus
 }
 
 func (sia *StorageIntegrationAWS) GetObservedGeneration() int64 {
@@ -2682,7 +2797,7 @@ func (siaz *StorageIntegrationAzure) SetConditions(conditions []metav1.Condition
 
 func (siaz *StorageIntegrationAzure) GetDeletionPolicy() DeletionPolicy {
 	if siaz.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return siaz.Spec.DeletionPolicy
@@ -2714,6 +2829,10 @@ func (siaz *StorageIntegrationAzure) GetManagementPolicies() ManagementPolicies 
 
 func (siaz *StorageIntegrationAzure) SetCreateOrAlter(val *bool) {
 	siaz.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (siaz *StorageIntegrationAzure) GetCommonStatus() *CommonStatus {
+	return &siaz.Status.CommonStatus
 }
 
 func (siaz *StorageIntegrationAzure) GetObservedGeneration() int64 {
@@ -2775,7 +2894,7 @@ func (sig *StorageIntegrationGCS) SetConditions(conditions []metav1.Condition) {
 
 func (sig *StorageIntegrationGCS) GetDeletionPolicy() DeletionPolicy {
 	if sig.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return sig.Spec.DeletionPolicy
@@ -2807,6 +2926,10 @@ func (sig *StorageIntegrationGCS) GetManagementPolicies() ManagementPolicies {
 
 func (sig *StorageIntegrationGCS) SetCreateOrAlter(val *bool) {
 	sig.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (sig *StorageIntegrationGCS) GetCommonStatus() *CommonStatus {
+	return &sig.Status.CommonStatus
 }
 
 func (sig *StorageIntegrationGCS) GetObservedGeneration() int64 {
@@ -2868,7 +2991,7 @@ func (css *CortexSearchService) SetConditions(conditions []metav1.Condition) {
 
 func (css *CortexSearchService) GetDeletionPolicy() DeletionPolicy {
 	if css.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return css.Spec.DeletionPolicy
@@ -2900,6 +3023,10 @@ func (css *CortexSearchService) GetManagementPolicies() ManagementPolicies {
 
 func (css *CortexSearchService) SetCreateOrAlter(val *bool) {
 	css.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (css *CortexSearchService) GetCommonStatus() *CommonStatus {
+	return &css.Status.CommonStatus
 }
 
 func (css *CortexSearchService) GetObservedGeneration() int64 {
@@ -2985,7 +3112,7 @@ func (ff *FileFormat) SetConditions(conditions []metav1.Condition) {
 
 func (ff *FileFormat) GetDeletionPolicy() DeletionPolicy {
 	if ff.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return ff.Spec.DeletionPolicy
@@ -3017,6 +3144,10 @@ func (ff *FileFormat) GetManagementPolicies() ManagementPolicies {
 
 func (ff *FileFormat) SetCreateOrAlter(val *bool) {
 	ff.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (ff *FileFormat) GetCommonStatus() *CommonStatus {
+	return &ff.Status.CommonStatus
 }
 
 func (ff *FileFormat) GetObservedGeneration() int64 {
@@ -3105,7 +3236,7 @@ func (p *Pipe) SetConditions(conditions []metav1.Condition) {
 
 func (p *Pipe) GetDeletionPolicy() DeletionPolicy {
 	if p.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return p.Spec.DeletionPolicy
@@ -3137,6 +3268,10 @@ func (p *Pipe) GetManagementPolicies() ManagementPolicies {
 
 func (p *Pipe) SetCreateOrAlter(val *bool) {
 	p.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (p *Pipe) GetCommonStatus() *CommonStatus {
+	return &p.Status.CommonStatus
 }
 
 func (p *Pipe) GetObservedGeneration() int64 {
@@ -3225,7 +3360,7 @@ func (dt *DynamicTable) SetConditions(conditions []metav1.Condition) {
 
 func (dt *DynamicTable) GetDeletionPolicy() DeletionPolicy {
 	if dt.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return dt.Spec.DeletionPolicy
@@ -3257,6 +3392,10 @@ func (dt *DynamicTable) GetManagementPolicies() ManagementPolicies {
 
 func (dt *DynamicTable) SetCreateOrAlter(val *bool) {
 	dt.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (dt *DynamicTable) GetCommonStatus() *CommonStatus {
+	return &dt.Status.CommonStatus
 }
 
 func (dt *DynamicTable) GetObservedGeneration() int64 {
@@ -3345,7 +3484,7 @@ func (eni *EmailNotificationIntegration) SetConditions(conditions []metav1.Condi
 
 func (eni *EmailNotificationIntegration) GetDeletionPolicy() DeletionPolicy {
 	if eni.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return eni.Spec.DeletionPolicy
@@ -3377,6 +3516,10 @@ func (eni *EmailNotificationIntegration) GetManagementPolicies() ManagementPolic
 
 func (eni *EmailNotificationIntegration) SetCreateOrAlter(val *bool) {
 	eni.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (eni *EmailNotificationIntegration) GetCommonStatus() *CommonStatus {
+	return &eni.Status.CommonStatus
 }
 
 func (eni *EmailNotificationIntegration) GetObservedGeneration() int64 {
@@ -3438,7 +3581,7 @@ func (qni *QueueNotificationIntegration) SetConditions(conditions []metav1.Condi
 
 func (qni *QueueNotificationIntegration) GetDeletionPolicy() DeletionPolicy {
 	if qni.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return qni.Spec.DeletionPolicy
@@ -3470,6 +3613,10 @@ func (qni *QueueNotificationIntegration) GetManagementPolicies() ManagementPolic
 
 func (qni *QueueNotificationIntegration) SetCreateOrAlter(val *bool) {
 	qni.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (qni *QueueNotificationIntegration) GetCommonStatus() *CommonStatus {
+	return &qni.Status.CommonStatus
 }
 
 func (qni *QueueNotificationIntegration) GetObservedGeneration() int64 {
@@ -3531,7 +3678,7 @@ func (wni *WebhookNotificationIntegration) SetConditions(conditions []metav1.Con
 
 func (wni *WebhookNotificationIntegration) GetDeletionPolicy() DeletionPolicy {
 	if wni.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return wni.Spec.DeletionPolicy
@@ -3563,6 +3710,10 @@ func (wni *WebhookNotificationIntegration) GetManagementPolicies() ManagementPol
 
 func (wni *WebhookNotificationIntegration) SetCreateOrAlter(val *bool) {
 	wni.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (wni *WebhookNotificationIntegration) GetCommonStatus() *CommonStatus {
+	return &wni.Status.CommonStatus
 }
 
 func (wni *WebhookNotificationIntegration) GetObservedGeneration() int64 {
@@ -3624,7 +3775,7 @@ func (si *SAML2Integration) SetConditions(conditions []metav1.Condition) {
 
 func (si *SAML2Integration) GetDeletionPolicy() DeletionPolicy {
 	if si.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return si.Spec.DeletionPolicy
@@ -3656,6 +3807,10 @@ func (si *SAML2Integration) GetManagementPolicies() ManagementPolicies {
 
 func (si *SAML2Integration) SetCreateOrAlter(val *bool) {
 	si.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (si *SAML2Integration) GetCommonStatus() *CommonStatus {
+	return &si.Status.CommonStatus
 }
 
 func (si *SAML2Integration) GetObservedGeneration() int64 {
@@ -3717,7 +3872,7 @@ func (sci *SCIMIntegration) SetConditions(conditions []metav1.Condition) {
 
 func (sci *SCIMIntegration) GetDeletionPolicy() DeletionPolicy {
 	if sci.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return sci.Spec.DeletionPolicy
@@ -3749,6 +3904,10 @@ func (sci *SCIMIntegration) GetManagementPolicies() ManagementPolicies {
 
 func (sci *SCIMIntegration) SetCreateOrAlter(val *bool) {
 	sci.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (sci *SCIMIntegration) GetCommonStatus() *CommonStatus {
+	return &sci.Status.CommonStatus
 }
 
 func (sci *SCIMIntegration) GetObservedGeneration() int64 {
@@ -3810,7 +3969,7 @@ func (eoi *ExternalOAuthIntegration) SetConditions(conditions []metav1.Condition
 
 func (eoi *ExternalOAuthIntegration) GetDeletionPolicy() DeletionPolicy {
 	if eoi.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return eoi.Spec.DeletionPolicy
@@ -3842,6 +4001,10 @@ func (eoi *ExternalOAuthIntegration) GetManagementPolicies() ManagementPolicies 
 
 func (eoi *ExternalOAuthIntegration) SetCreateOrAlter(val *bool) {
 	eoi.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (eoi *ExternalOAuthIntegration) GetCommonStatus() *CommonStatus {
+	return &eoi.Status.CommonStatus
 }
 
 func (eoi *ExternalOAuthIntegration) GetObservedGeneration() int64 {
@@ -3903,7 +4066,7 @@ func (fg *FailoverGroup) SetConditions(conditions []metav1.Condition) {
 
 func (fg *FailoverGroup) GetDeletionPolicy() DeletionPolicy {
 	if fg.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return fg.Spec.DeletionPolicy
@@ -3935,6 +4098,10 @@ func (fg *FailoverGroup) GetManagementPolicies() ManagementPolicies {
 
 func (fg *FailoverGroup) SetCreateOrAlter(val *bool) {
 	fg.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (fg *FailoverGroup) GetCommonStatus() *CommonStatus {
+	return &fg.Status.CommonStatus
 }
 
 func (fg *FailoverGroup) GetObservedGeneration() int64 {
@@ -3999,7 +4166,7 @@ func (ai *APIIntegration) SetConditions(conditions []metav1.Condition) {
 
 func (ai *APIIntegration) GetDeletionPolicy() DeletionPolicy {
 	if ai.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return ai.Spec.DeletionPolicy
@@ -4031,6 +4198,10 @@ func (ai *APIIntegration) GetManagementPolicies() ManagementPolicies {
 
 func (ai *APIIntegration) SetCreateOrAlter(val *bool) {
 	ai.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (ai *APIIntegration) GetCommonStatus() *CommonStatus {
+	return &ai.Status.CommonStatus
 }
 
 func (ai *APIIntegration) GetObservedGeneration() int64 {
@@ -4092,7 +4263,7 @@ func (sd *SecondaryDatabase) SetConditions(conditions []metav1.Condition) {
 
 func (sd *SecondaryDatabase) GetDeletionPolicy() DeletionPolicy {
 	if sd.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return sd.Spec.DeletionPolicy
@@ -4124,6 +4295,10 @@ func (sd *SecondaryDatabase) GetManagementPolicies() ManagementPolicies {
 
 func (sd *SecondaryDatabase) SetCreateOrAlter(val *bool) {
 	sd.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (sd *SecondaryDatabase) GetCommonStatus() *CommonStatus {
+	return &sd.Status.CommonStatus
 }
 
 func (sd *SecondaryDatabase) GetObservedGeneration() int64 {
@@ -4174,6 +4349,18 @@ func (sd *SecondaryDatabase) SetTrackedParametersList(val []string) {
 	sd.Status.TrackedParameters = val
 }
 
+func (sd *SecondaryDatabase) GetScopeDatabaseName() string { return quotedScope(sd.Spec.Name) }
+
+func (sd *SecondaryDatabase) GetSpecDatabaseRef() *ObjectReference { return nil }
+
+func (sd *SecondaryDatabase) GetSpecDatabaseName() *string { return nil }
+
+func (sd *SecondaryDatabase) GetScopeSchemaName() string { return "" }
+
+func (sd *SecondaryDatabase) GetSpecSchemaRef() *ObjectReference { return nil }
+
+func (sd *SecondaryDatabase) GetSpecSchemaName() *string { return nil }
+
 // ---------------------------------------------------------------------------
 // SharedDatabase
 // ---------------------------------------------------------------------------
@@ -4188,7 +4375,7 @@ func (shd *SharedDatabase) SetConditions(conditions []metav1.Condition) {
 
 func (shd *SharedDatabase) GetDeletionPolicy() DeletionPolicy {
 	if shd.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return shd.Spec.DeletionPolicy
@@ -4220,6 +4407,10 @@ func (shd *SharedDatabase) GetManagementPolicies() ManagementPolicies {
 
 func (shd *SharedDatabase) SetCreateOrAlter(val *bool) {
 	shd.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (shd *SharedDatabase) GetCommonStatus() *CommonStatus {
+	return &shd.Status.CommonStatus
 }
 
 func (shd *SharedDatabase) GetObservedGeneration() int64 {
@@ -4270,6 +4461,18 @@ func (shd *SharedDatabase) SetTrackedParametersList(val []string) {
 	shd.Status.TrackedParameters = val
 }
 
+func (shd *SharedDatabase) GetScopeDatabaseName() string { return quotedScope(shd.Spec.Name) }
+
+func (shd *SharedDatabase) GetSpecDatabaseRef() *ObjectReference { return nil }
+
+func (shd *SharedDatabase) GetSpecDatabaseName() *string { return nil }
+
+func (shd *SharedDatabase) GetScopeSchemaName() string { return "" }
+
+func (shd *SharedDatabase) GetSpecSchemaRef() *ObjectReference { return nil }
+
+func (shd *SharedDatabase) GetSpecSchemaName() *string { return nil }
+
 // ---------------------------------------------------------------------------
 // PasswordPolicy
 // ---------------------------------------------------------------------------
@@ -4284,7 +4487,7 @@ func (pp *PasswordPolicy) SetConditions(conditions []metav1.Condition) {
 
 func (pp *PasswordPolicy) GetDeletionPolicy() DeletionPolicy {
 	if pp.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return pp.Spec.DeletionPolicy
@@ -4316,6 +4519,10 @@ func (pp *PasswordPolicy) GetManagementPolicies() ManagementPolicies {
 
 func (pp *PasswordPolicy) SetCreateOrAlter(val *bool) {
 	pp.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (pp *PasswordPolicy) GetCommonStatus() *CommonStatus {
+	return &pp.Status.CommonStatus
 }
 
 func (pp *PasswordPolicy) GetObservedGeneration() int64 {
@@ -4404,7 +4611,7 @@ func (ap *AuthenticationPolicy) SetConditions(conditions []metav1.Condition) {
 
 func (ap *AuthenticationPolicy) GetDeletionPolicy() DeletionPolicy {
 	if ap.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return ap.Spec.DeletionPolicy
@@ -4436,6 +4643,10 @@ func (ap *AuthenticationPolicy) GetManagementPolicies() ManagementPolicies {
 
 func (ap *AuthenticationPolicy) SetCreateOrAlter(val *bool) {
 	ap.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (ap *AuthenticationPolicy) GetCommonStatus() *CommonStatus {
+	return &ap.Status.CommonStatus
 }
 
 func (ap *AuthenticationPolicy) GetObservedGeneration() int64 {
@@ -4524,7 +4735,7 @@ func (nr *NetworkRule) SetConditions(conditions []metav1.Condition) {
 
 func (nr *NetworkRule) GetDeletionPolicy() DeletionPolicy {
 	if nr.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return nr.Spec.DeletionPolicy
@@ -4556,6 +4767,10 @@ func (nr *NetworkRule) GetManagementPolicies() ManagementPolicies {
 
 func (nr *NetworkRule) SetCreateOrAlter(val *bool) {
 	nr.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (nr *NetworkRule) GetCommonStatus() *CommonStatus {
+	return &nr.Status.CommonStatus
 }
 
 func (nr *NetworkRule) GetObservedGeneration() int64 {
@@ -4644,7 +4859,7 @@ func (seq *Sequence) SetConditions(conditions []metav1.Condition) {
 
 func (seq *Sequence) GetDeletionPolicy() DeletionPolicy {
 	if seq.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return seq.Spec.DeletionPolicy
@@ -4676,6 +4891,10 @@ func (seq *Sequence) GetManagementPolicies() ManagementPolicies {
 
 func (seq *Sequence) SetCreateOrAlter(val *bool) {
 	seq.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (seq *Sequence) GetCommonStatus() *CommonStatus {
+	return &seq.Status.CommonStatus
 }
 
 func (seq *Sequence) GetObservedGeneration() int64 {
@@ -4764,7 +4983,7 @@ func (et *ExternalTable) SetConditions(conditions []metav1.Condition) {
 
 func (et *ExternalTable) GetDeletionPolicy() DeletionPolicy {
 	if et.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return et.Spec.DeletionPolicy
@@ -4796,6 +5015,10 @@ func (et *ExternalTable) GetManagementPolicies() ManagementPolicies {
 
 func (et *ExternalTable) SetCreateOrAlter(val *bool) {
 	et.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (et *ExternalTable) GetCommonStatus() *CommonStatus {
+	return &et.Status.CommonStatus
 }
 
 func (et *ExternalTable) GetObservedGeneration() int64 {
@@ -4884,7 +5107,7 @@ func (mv *MaterializedView) SetConditions(conditions []metav1.Condition) {
 
 func (mv *MaterializedView) GetDeletionPolicy() DeletionPolicy {
 	if mv.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return mv.Spec.DeletionPolicy
@@ -4916,6 +5139,10 @@ func (mv *MaterializedView) GetManagementPolicies() ManagementPolicies {
 
 func (mv *MaterializedView) SetCreateOrAlter(val *bool) {
 	mv.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (mv *MaterializedView) GetCommonStatus() *CommonStatus {
+	return &mv.Status.CommonStatus
 }
 
 func (mv *MaterializedView) GetObservedGeneration() int64 {
@@ -5004,7 +5231,7 @@ func (p *ProcedureSQL) SetConditions(conditions []metav1.Condition) {
 
 func (p *ProcedureSQL) GetDeletionPolicy() DeletionPolicy {
 	if p.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return p.Spec.DeletionPolicy
@@ -5036,6 +5263,10 @@ func (p *ProcedureSQL) GetManagementPolicies() ManagementPolicies {
 
 func (p *ProcedureSQL) SetCreateOrAlter(val *bool) {
 	p.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (p *ProcedureSQL) GetCommonStatus() *CommonStatus {
+	return &p.Status.CommonStatus
 }
 
 func (p *ProcedureSQL) GetObservedGeneration() int64 {
@@ -5124,7 +5355,7 @@ func (p *ProcedureJavascript) SetConditions(conditions []metav1.Condition) {
 
 func (p *ProcedureJavascript) GetDeletionPolicy() DeletionPolicy {
 	if p.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return p.Spec.DeletionPolicy
@@ -5156,6 +5387,10 @@ func (p *ProcedureJavascript) GetManagementPolicies() ManagementPolicies {
 
 func (p *ProcedureJavascript) SetCreateOrAlter(val *bool) {
 	p.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (p *ProcedureJavascript) GetCommonStatus() *CommonStatus {
+	return &p.Status.CommonStatus
 }
 
 func (p *ProcedureJavascript) GetObservedGeneration() int64 {
@@ -5244,7 +5479,7 @@ func (p *ProcedurePython) SetConditions(conditions []metav1.Condition) {
 
 func (p *ProcedurePython) GetDeletionPolicy() DeletionPolicy {
 	if p.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return p.Spec.DeletionPolicy
@@ -5276,6 +5511,10 @@ func (p *ProcedurePython) GetManagementPolicies() ManagementPolicies {
 
 func (p *ProcedurePython) SetCreateOrAlter(val *bool) {
 	p.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (p *ProcedurePython) GetCommonStatus() *CommonStatus {
+	return &p.Status.CommonStatus
 }
 
 func (p *ProcedurePython) GetObservedGeneration() int64 {
@@ -5364,7 +5603,7 @@ func (p *ProcedureJava) SetConditions(conditions []metav1.Condition) {
 
 func (p *ProcedureJava) GetDeletionPolicy() DeletionPolicy {
 	if p.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return p.Spec.DeletionPolicy
@@ -5396,6 +5635,10 @@ func (p *ProcedureJava) GetManagementPolicies() ManagementPolicies {
 
 func (p *ProcedureJava) SetCreateOrAlter(val *bool) {
 	p.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (p *ProcedureJava) GetCommonStatus() *CommonStatus {
+	return &p.Status.CommonStatus
 }
 
 func (p *ProcedureJava) GetObservedGeneration() int64 {
@@ -5484,7 +5727,7 @@ func (p *ProcedureScala) SetConditions(conditions []metav1.Condition) {
 
 func (p *ProcedureScala) GetDeletionPolicy() DeletionPolicy {
 	if p.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return p.Spec.DeletionPolicy
@@ -5516,6 +5759,10 @@ func (p *ProcedureScala) GetManagementPolicies() ManagementPolicies {
 
 func (p *ProcedureScala) SetCreateOrAlter(val *bool) {
 	p.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (p *ProcedureScala) GetCommonStatus() *CommonStatus {
+	return &p.Status.CommonStatus
 }
 
 func (p *ProcedureScala) GetObservedGeneration() int64 {
@@ -5604,7 +5851,7 @@ func (f *FunctionSQL) SetConditions(conditions []metav1.Condition) {
 
 func (f *FunctionSQL) GetDeletionPolicy() DeletionPolicy {
 	if f.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return f.Spec.DeletionPolicy
@@ -5636,6 +5883,10 @@ func (f *FunctionSQL) GetManagementPolicies() ManagementPolicies {
 
 func (f *FunctionSQL) SetCreateOrAlter(val *bool) {
 	f.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (f *FunctionSQL) GetCommonStatus() *CommonStatus {
+	return &f.Status.CommonStatus
 }
 
 func (f *FunctionSQL) GetObservedGeneration() int64 {
@@ -5724,7 +5975,7 @@ func (f *FunctionJavascript) SetConditions(conditions []metav1.Condition) {
 
 func (f *FunctionJavascript) GetDeletionPolicy() DeletionPolicy {
 	if f.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return f.Spec.DeletionPolicy
@@ -5756,6 +6007,10 @@ func (f *FunctionJavascript) GetManagementPolicies() ManagementPolicies {
 
 func (f *FunctionJavascript) SetCreateOrAlter(val *bool) {
 	f.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (f *FunctionJavascript) GetCommonStatus() *CommonStatus {
+	return &f.Status.CommonStatus
 }
 
 func (f *FunctionJavascript) GetObservedGeneration() int64 {
@@ -5844,7 +6099,7 @@ func (f *FunctionPython) SetConditions(conditions []metav1.Condition) {
 
 func (f *FunctionPython) GetDeletionPolicy() DeletionPolicy {
 	if f.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return f.Spec.DeletionPolicy
@@ -5876,6 +6131,10 @@ func (f *FunctionPython) GetManagementPolicies() ManagementPolicies {
 
 func (f *FunctionPython) SetCreateOrAlter(val *bool) {
 	f.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (f *FunctionPython) GetCommonStatus() *CommonStatus {
+	return &f.Status.CommonStatus
 }
 
 func (f *FunctionPython) GetObservedGeneration() int64 {
@@ -5964,7 +6223,7 @@ func (f *FunctionJava) SetConditions(conditions []metav1.Condition) {
 
 func (f *FunctionJava) GetDeletionPolicy() DeletionPolicy {
 	if f.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return f.Spec.DeletionPolicy
@@ -5996,6 +6255,10 @@ func (f *FunctionJava) GetManagementPolicies() ManagementPolicies {
 
 func (f *FunctionJava) SetCreateOrAlter(val *bool) {
 	f.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (f *FunctionJava) GetCommonStatus() *CommonStatus {
+	return &f.Status.CommonStatus
 }
 
 func (f *FunctionJava) GetObservedGeneration() int64 {
@@ -6084,7 +6347,7 @@ func (f *FunctionScala) SetConditions(conditions []metav1.Condition) {
 
 func (f *FunctionScala) GetDeletionPolicy() DeletionPolicy {
 	if f.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return f.Spec.DeletionPolicy
@@ -6116,6 +6379,10 @@ func (f *FunctionScala) GetManagementPolicies() ManagementPolicies {
 
 func (f *FunctionScala) SetCreateOrAlter(val *bool) {
 	f.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (f *FunctionScala) GetCommonStatus() *CommonStatus {
+	return &f.Status.CommonStatus
 }
 
 func (f *FunctionScala) GetObservedGeneration() int64 {
@@ -6204,7 +6471,7 @@ func (s *SecretWithClientCredentials) SetConditions(conditions []metav1.Conditio
 
 func (s *SecretWithClientCredentials) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -6236,6 +6503,10 @@ func (s *SecretWithClientCredentials) GetManagementPolicies() ManagementPolicies
 
 func (s *SecretWithClientCredentials) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *SecretWithClientCredentials) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *SecretWithClientCredentials) GetObservedGeneration() int64 {
@@ -6324,7 +6595,7 @@ func (s *SecretWithAuthorizationCodeGrant) SetConditions(conditions []metav1.Con
 
 func (s *SecretWithAuthorizationCodeGrant) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -6356,6 +6627,10 @@ func (s *SecretWithAuthorizationCodeGrant) GetManagementPolicies() ManagementPol
 
 func (s *SecretWithAuthorizationCodeGrant) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *SecretWithAuthorizationCodeGrant) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *SecretWithAuthorizationCodeGrant) GetObservedGeneration() int64 {
@@ -6444,7 +6719,7 @@ func (s *SecretWithBasicAuthentication) SetConditions(conditions []metav1.Condit
 
 func (s *SecretWithBasicAuthentication) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -6476,6 +6751,10 @@ func (s *SecretWithBasicAuthentication) GetManagementPolicies() ManagementPolici
 
 func (s *SecretWithBasicAuthentication) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *SecretWithBasicAuthentication) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *SecretWithBasicAuthentication) GetObservedGeneration() int64 {
@@ -6564,7 +6843,7 @@ func (s *SecretWithGenericString) SetConditions(conditions []metav1.Condition) {
 
 func (s *SecretWithGenericString) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -6596,6 +6875,10 @@ func (s *SecretWithGenericString) GetManagementPolicies() ManagementPolicies {
 
 func (s *SecretWithGenericString) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *SecretWithGenericString) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *SecretWithGenericString) GetObservedGeneration() int64 {
@@ -6684,7 +6967,7 @@ func (a *APIAuthenticationIntegrationWithClientCredentials) SetConditions(condit
 
 func (a *APIAuthenticationIntegrationWithClientCredentials) GetDeletionPolicy() DeletionPolicy {
 	if a.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return a.Spec.DeletionPolicy
@@ -6716,6 +6999,10 @@ func (a *APIAuthenticationIntegrationWithClientCredentials) GetManagementPolicie
 
 func (a *APIAuthenticationIntegrationWithClientCredentials) SetCreateOrAlter(val *bool) {
 	a.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (a *APIAuthenticationIntegrationWithClientCredentials) GetCommonStatus() *CommonStatus {
+	return &a.Status.CommonStatus
 }
 
 func (a *APIAuthenticationIntegrationWithClientCredentials) GetObservedGeneration() int64 {
@@ -6777,7 +7064,7 @@ func (a *APIAuthenticationIntegrationWithAuthorizationCodeGrant) SetConditions(c
 
 func (a *APIAuthenticationIntegrationWithAuthorizationCodeGrant) GetDeletionPolicy() DeletionPolicy {
 	if a.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return a.Spec.DeletionPolicy
@@ -6809,6 +7096,10 @@ func (a *APIAuthenticationIntegrationWithAuthorizationCodeGrant) GetManagementPo
 
 func (a *APIAuthenticationIntegrationWithAuthorizationCodeGrant) SetCreateOrAlter(val *bool) {
 	a.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (a *APIAuthenticationIntegrationWithAuthorizationCodeGrant) GetCommonStatus() *CommonStatus {
+	return &a.Status.CommonStatus
 }
 
 func (a *APIAuthenticationIntegrationWithAuthorizationCodeGrant) GetObservedGeneration() int64 {
@@ -6870,7 +7161,7 @@ func (a *APIAuthenticationIntegrationWithJWTBearer) SetConditions(conditions []m
 
 func (a *APIAuthenticationIntegrationWithJWTBearer) GetDeletionPolicy() DeletionPolicy {
 	if a.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return a.Spec.DeletionPolicy
@@ -6902,6 +7193,10 @@ func (a *APIAuthenticationIntegrationWithJWTBearer) GetManagementPolicies() Mana
 
 func (a *APIAuthenticationIntegrationWithJWTBearer) SetCreateOrAlter(val *bool) {
 	a.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (a *APIAuthenticationIntegrationWithJWTBearer) GetCommonStatus() *CommonStatus {
+	return &a.Status.CommonStatus
 }
 
 func (a *APIAuthenticationIntegrationWithJWTBearer) GetObservedGeneration() int64 {
@@ -6963,7 +7258,7 @@ func (r *GrantPrivilegesToAccountRole) SetConditions(conditions []metav1.Conditi
 
 func (r *GrantPrivilegesToAccountRole) GetDeletionPolicy() DeletionPolicy {
 	if r.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return r.Spec.DeletionPolicy
@@ -6991,6 +7286,10 @@ func (r *GrantPrivilegesToAccountRole) GetManagementPolicies() ManagementPolicie
 
 func (r *GrantPrivilegesToAccountRole) SetCreateOrAlter(val *bool) {
 	r.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (r *GrantPrivilegesToAccountRole) GetCommonStatus() *CommonStatus {
+	return &r.Status.CommonStatus
 }
 
 func (r *GrantPrivilegesToAccountRole) GetObservedGeneration() int64 {
@@ -7051,7 +7350,7 @@ func (r *GrantPrivilegesToDatabaseRole) SetConditions(conditions []metav1.Condit
 
 func (r *GrantPrivilegesToDatabaseRole) GetDeletionPolicy() DeletionPolicy {
 	if r.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return r.Spec.DeletionPolicy
@@ -7079,6 +7378,10 @@ func (r *GrantPrivilegesToDatabaseRole) GetManagementPolicies() ManagementPolici
 
 func (r *GrantPrivilegesToDatabaseRole) SetCreateOrAlter(val *bool) {
 	r.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (r *GrantPrivilegesToDatabaseRole) GetCommonStatus() *CommonStatus {
+	return &r.Status.CommonStatus
 }
 
 func (r *GrantPrivilegesToDatabaseRole) GetObservedGeneration() int64 {
@@ -7139,7 +7442,7 @@ func (r *GrantPrivilegesToShare) SetConditions(conditions []metav1.Condition) {
 
 func (r *GrantPrivilegesToShare) GetDeletionPolicy() DeletionPolicy {
 	if r.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return r.Spec.DeletionPolicy
@@ -7167,6 +7470,10 @@ func (r *GrantPrivilegesToShare) GetManagementPolicies() ManagementPolicies {
 
 func (r *GrantPrivilegesToShare) SetCreateOrAlter(val *bool) {
 	r.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (r *GrantPrivilegesToShare) GetCommonStatus() *CommonStatus {
+	return &r.Status.CommonStatus
 }
 
 func (r *GrantPrivilegesToShare) GetObservedGeneration() int64 {
@@ -7227,7 +7534,7 @@ func (g *GrantOwnership) SetConditions(conditions []metav1.Condition) {
 
 func (g *GrantOwnership) GetDeletionPolicy() DeletionPolicy {
 	if g.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return g.Spec.DeletionPolicy
@@ -7255,6 +7562,10 @@ func (g *GrantOwnership) GetManagementPolicies() ManagementPolicies {
 
 func (g *GrantOwnership) SetCreateOrAlter(val *bool) {
 	g.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (g *GrantOwnership) GetCommonStatus() *CommonStatus {
+	return &g.Status.CommonStatus
 }
 
 func (g *GrantOwnership) GetObservedGeneration() int64 {
@@ -7311,7 +7622,7 @@ func (a *AccountRoleAssignment) SetConditions(conditions []metav1.Condition) {
 
 func (a *AccountRoleAssignment) GetDeletionPolicy() DeletionPolicy {
 	if a.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return a.Spec.DeletionPolicy
@@ -7339,6 +7650,10 @@ func (a *AccountRoleAssignment) GetManagementPolicies() ManagementPolicies {
 
 func (a *AccountRoleAssignment) SetCreateOrAlter(val *bool) {
 	a.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (a *AccountRoleAssignment) GetCommonStatus() *CommonStatus {
+	return &a.Status.CommonStatus
 }
 
 func (a *AccountRoleAssignment) GetObservedGeneration() int64 {
@@ -7399,7 +7714,7 @@ func (d *DatabaseRoleAssignment) SetConditions(conditions []metav1.Condition) {
 
 func (d *DatabaseRoleAssignment) GetDeletionPolicy() DeletionPolicy {
 	if d.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return d.Spec.DeletionPolicy
@@ -7427,6 +7742,10 @@ func (d *DatabaseRoleAssignment) GetManagementPolicies() ManagementPolicies {
 
 func (d *DatabaseRoleAssignment) SetCreateOrAlter(val *bool) {
 	d.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (d *DatabaseRoleAssignment) GetCommonStatus() *CommonStatus {
+	return &d.Status.CommonStatus
 }
 
 func (d *DatabaseRoleAssignment) GetObservedGeneration() int64 {
@@ -7487,7 +7806,7 @@ func (ta *TagAssociation) SetConditions(conditions []metav1.Condition) {
 
 func (ta *TagAssociation) GetDeletionPolicy() DeletionPolicy {
 	if ta.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return ta.Spec.DeletionPolicy
@@ -7515,6 +7834,10 @@ func (ta *TagAssociation) GetManagementPolicies() ManagementPolicies {
 
 func (ta *TagAssociation) SetCreateOrAlter(val *bool) {
 	ta.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (ta *TagAssociation) GetCommonStatus() *CommonStatus {
+	return &ta.Status.CommonStatus
 }
 
 func (ta *TagAssociation) GetObservedGeneration() int64 {
@@ -7572,7 +7895,7 @@ func (npa *NetworkPolicyAttachment) SetConditions(conditions []metav1.Condition)
 
 func (npa *NetworkPolicyAttachment) GetDeletionPolicy() DeletionPolicy {
 	if npa.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return npa.Spec.DeletionPolicy
@@ -7600,6 +7923,10 @@ func (npa *NetworkPolicyAttachment) GetManagementPolicies() ManagementPolicies {
 
 func (npa *NetworkPolicyAttachment) SetCreateOrAlter(val *bool) {
 	npa.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (npa *NetworkPolicyAttachment) GetCommonStatus() *CommonStatus {
+	return &npa.Status.CommonStatus
 }
 
 func (npa *NetworkPolicyAttachment) GetObservedGeneration() int64 {
@@ -7657,7 +7984,7 @@ func (ppa *PasswordPolicyAttachment) SetConditions(conditions []metav1.Condition
 
 func (ppa *PasswordPolicyAttachment) GetDeletionPolicy() DeletionPolicy {
 	if ppa.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return ppa.Spec.DeletionPolicy
@@ -7685,6 +8012,10 @@ func (ppa *PasswordPolicyAttachment) GetManagementPolicies() ManagementPolicies 
 
 func (ppa *PasswordPolicyAttachment) SetCreateOrAlter(val *bool) {
 	ppa.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (ppa *PasswordPolicyAttachment) GetCommonStatus() *CommonStatus {
+	return &ppa.Status.CommonStatus
 }
 
 func (ppa *PasswordPolicyAttachment) GetObservedGeneration() int64 {
@@ -7742,7 +8073,7 @@ func (mpa *MaskingPolicyApplication) SetConditions(conditions []metav1.Condition
 
 func (mpa *MaskingPolicyApplication) GetDeletionPolicy() DeletionPolicy {
 	if mpa.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return mpa.Spec.DeletionPolicy
@@ -7770,6 +8101,10 @@ func (mpa *MaskingPolicyApplication) GetManagementPolicies() ManagementPolicies 
 
 func (mpa *MaskingPolicyApplication) SetCreateOrAlter(val *bool) {
 	mpa.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (mpa *MaskingPolicyApplication) GetCommonStatus() *CommonStatus {
+	return &mpa.Status.CommonStatus
 }
 
 func (mpa *MaskingPolicyApplication) GetObservedGeneration() int64 {
@@ -7827,7 +8162,7 @@ func (tc *TableConstraint) SetConditions(conditions []metav1.Condition) {
 
 func (tc *TableConstraint) GetDeletionPolicy() DeletionPolicy {
 	if tc.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return tc.Spec.DeletionPolicy
@@ -7855,6 +8190,10 @@ func (tc *TableConstraint) GetManagementPolicies() ManagementPolicies {
 
 func (tc *TableConstraint) SetCreateOrAlter(val *bool) {
 	tc.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (tc *TableConstraint) GetCommonStatus() *CommonStatus {
+	return &tc.Status.CommonStatus
 }
 
 func (tc *TableConstraint) GetObservedGeneration() int64 {
@@ -7912,7 +8251,7 @@ func (s *SQLStatement) SetConditions(conditions []metav1.Condition) {
 
 func (s *SQLStatement) GetDeletionPolicy() DeletionPolicy {
 	if s.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return s.Spec.DeletionPolicy
@@ -7940,6 +8279,10 @@ func (s *SQLStatement) GetManagementPolicies() ManagementPolicies {
 
 func (s *SQLStatement) SetCreateOrAlter(val *bool) {
 	s.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (s *SQLStatement) GetCommonStatus() *CommonStatus {
+	return &s.Status.CommonStatus
 }
 
 func (s *SQLStatement) GetObservedGeneration() int64 {
@@ -7997,7 +8340,7 @@ func (sh *Share) SetConditions(conditions []metav1.Condition) {
 
 func (sh *Share) GetDeletionPolicy() DeletionPolicy {
 	if sh.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return sh.Spec.DeletionPolicy
@@ -8029,6 +8372,10 @@ func (sh *Share) GetManagementPolicies() ManagementPolicies {
 
 func (sh *Share) SetCreateOrAlter(val *bool) {
 	sh.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (sh *Share) GetCommonStatus() *CommonStatus {
+	return &sh.Status.CommonStatus
 }
 
 func (sh *Share) GetObservedGeneration() int64 {
@@ -8090,7 +8437,7 @@ func (ef *ExternalFunction) SetConditions(conditions []metav1.Condition) {
 
 func (ef *ExternalFunction) GetDeletionPolicy() DeletionPolicy {
 	if ef.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return ef.Spec.DeletionPolicy
@@ -8122,6 +8469,10 @@ func (ef *ExternalFunction) GetManagementPolicies() ManagementPolicies {
 
 func (ef *ExternalFunction) SetCreateOrAlter(val *bool) {
 	ef.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (ef *ExternalFunction) GetCommonStatus() *CommonStatus {
+	return &ef.Status.CommonStatus
 }
 
 func (ef *ExternalFunction) GetObservedGeneration() int64 {
@@ -8207,7 +8558,7 @@ func (cp *ComputePool) SetConditions(conditions []metav1.Condition) {
 
 func (cp *ComputePool) GetDeletionPolicy() DeletionPolicy {
 	if cp.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return cp.Spec.DeletionPolicy
@@ -8239,6 +8590,10 @@ func (cp *ComputePool) GetManagementPolicies() ManagementPolicies {
 
 func (cp *ComputePool) SetCreateOrAlter(val *bool) {
 	cp.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (cp *ComputePool) GetCommonStatus() *CommonStatus {
+	return &cp.Status.CommonStatus
 }
 
 func (cp *ComputePool) GetObservedGeneration() int64 {
@@ -8303,7 +8658,7 @@ func (svc *Service) SetConditions(conditions []metav1.Condition) {
 
 func (svc *Service) GetDeletionPolicy() DeletionPolicy {
 	if svc.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return svc.Spec.DeletionPolicy
@@ -8335,6 +8690,10 @@ func (svc *Service) GetManagementPolicies() ManagementPolicies {
 
 func (svc *Service) SetCreateOrAlter(val *bool) {
 	svc.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (svc *Service) GetCommonStatus() *CommonStatus {
+	return &svc.Status.CommonStatus
 }
 
 func (svc *Service) GetObservedGeneration() int64 {
@@ -8423,7 +8782,7 @@ func (ir *ImageRepository) SetConditions(conditions []metav1.Condition) {
 
 func (ir *ImageRepository) GetDeletionPolicy() DeletionPolicy {
 	if ir.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return ir.Spec.DeletionPolicy
@@ -8455,6 +8814,10 @@ func (ir *ImageRepository) GetManagementPolicies() ManagementPolicies {
 
 func (ir *ImageRepository) SetCreateOrAlter(val *bool) {
 	ir.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (ir *ImageRepository) GetCommonStatus() *CommonStatus {
+	return &ir.Status.CommonStatus
 }
 
 func (ir *ImageRepository) GetObservedGeneration() int64 {
@@ -8543,7 +8906,7 @@ func (gr *GitRepository) SetConditions(conditions []metav1.Condition) {
 
 func (gr *GitRepository) GetDeletionPolicy() DeletionPolicy {
 	if gr.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return gr.Spec.DeletionPolicy
@@ -8575,6 +8938,10 @@ func (gr *GitRepository) GetManagementPolicies() ManagementPolicies {
 
 func (gr *GitRepository) SetCreateOrAlter(val *bool) {
 	gr.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (gr *GitRepository) GetCommonStatus() *CommonStatus {
+	return &gr.Status.CommonStatus
 }
 
 func (gr *GitRepository) GetObservedGeneration() int64 {
@@ -8650,6 +9017,122 @@ func (gr *GitRepository) GetSpecSchemaName() *string {
 }
 
 // ---------------------------------------------------------------------------
+// DBTProject
+// ---------------------------------------------------------------------------
+
+func (p *DBTProject) GetConditions() []metav1.Condition {
+	return p.Status.Conditions
+}
+
+func (p *DBTProject) SetConditions(conditions []metav1.Condition) {
+	p.Status.Conditions = conditions
+}
+
+func (p *DBTProject) GetDeletionPolicy() DeletionPolicy {
+	if p.Spec.DeletionPolicy == "" {
+		return DeletionPolicyOrphan
+	}
+
+	return p.Spec.DeletionPolicy
+}
+
+func (p *DBTProject) GetFullyQualifiedName() string {
+	return p.Status.FullyQualifiedName
+}
+
+func (p *DBTProject) GetProviderRef() ProviderReference {
+	return p.Spec.ProviderRef
+}
+
+func (p *DBTProject) GetSpecName() string {
+	return p.Spec.Name
+}
+
+func (p *DBTProject) GetUseRole() *string {
+	return p.Spec.UseRole
+}
+
+func (p *DBTProject) GetPaused() bool {
+	return p.Spec.Paused
+}
+
+func (p *DBTProject) GetManagementPolicies() ManagementPolicies {
+	return p.Spec.ManagementPolicies
+}
+
+func (p *DBTProject) SetCreateOrAlter(val *bool) {
+	p.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (p *DBTProject) GetCommonStatus() *CommonStatus {
+	return &p.Status.CommonStatus
+}
+
+func (p *DBTProject) GetObservedGeneration() int64 {
+	return p.Status.ObservedGeneration
+}
+
+func (p *DBTProject) SetObservedGeneration(val int64) {
+	p.Status.ObservedGeneration = val
+}
+
+func (p *DBTProject) GetLastAppliedSpecHash() string {
+	return p.Status.LastAppliedSpecHash
+}
+
+func (p *DBTProject) SetLastAppliedSpecHash(val string) {
+	p.Status.LastAppliedSpecHash = val
+}
+
+func (p *DBTProject) GetLastReconcileTime() *metav1.Time {
+	return p.Status.LastReconcileTime
+}
+
+func (p *DBTProject) SetLastReconcileTime(val *metav1.Time) {
+	p.Status.LastReconcileTime = val
+}
+
+func (p *DBTProject) ValidateSpec() error {
+	return p.Spec.Validate()
+}
+
+func (p *DBTProject) ComputeSpecHash() (string, error) {
+	return ComputeSpecHash(p.Spec)
+}
+
+func (p *DBTProject) GetOwner() string {
+	return ""
+}
+
+func (p *DBTProject) GetTrackedParametersList() []string { return nil }
+
+func (p *DBTProject) SetTrackedParametersList(_ []string) {}
+
+func (p *DBTProject) GetScopeDatabaseName() string {
+	return p.Status.DatabaseName
+}
+
+func (p *DBTProject) GetSpecDatabaseRef() *ObjectReference {
+	return p.Spec.DatabaseRef
+}
+
+func (p *DBTProject) GetSpecDatabaseName() *string {
+	return p.Spec.DatabaseName
+}
+
+func (p *DBTProject) GetScopeSchemaName() string {
+	return p.Status.SchemaName
+}
+
+func (p *DBTProject) GetSpecSchemaRef() *ObjectReference {
+	return p.Spec.SchemaRef
+}
+
+func (p *DBTProject) GetSpecSchemaName() *string {
+	return p.Spec.SchemaName
+}
+
+// ---------------------------------------------------------------------------
 // Streamlit
 // ---------------------------------------------------------------------------
 
@@ -8663,7 +9146,7 @@ func (st *Streamlit) SetConditions(conditions []metav1.Condition) {
 
 func (st *Streamlit) GetDeletionPolicy() DeletionPolicy {
 	if st.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return st.Spec.DeletionPolicy
@@ -8695,6 +9178,10 @@ func (st *Streamlit) GetManagementPolicies() ManagementPolicies {
 
 func (st *Streamlit) SetCreateOrAlter(val *bool) {
 	st.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (st *Streamlit) GetCommonStatus() *CommonStatus {
+	return &st.Status.CommonStatus
 }
 
 func (st *Streamlit) GetObservedGeneration() int64 {
@@ -8783,7 +9270,7 @@ func (occ *OAuthIntegrationForCustomClients) SetConditions(conditions []metav1.C
 
 func (occ *OAuthIntegrationForCustomClients) GetDeletionPolicy() DeletionPolicy {
 	if occ.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return occ.Spec.DeletionPolicy
@@ -8815,6 +9302,10 @@ func (occ *OAuthIntegrationForCustomClients) GetManagementPolicies() ManagementP
 
 func (occ *OAuthIntegrationForCustomClients) SetCreateOrAlter(val *bool) {
 	occ.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (occ *OAuthIntegrationForCustomClients) GetCommonStatus() *CommonStatus {
+	return &occ.Status.CommonStatus
 }
 
 func (occ *OAuthIntegrationForCustomClients) GetObservedGeneration() int64 {
@@ -8876,7 +9367,7 @@ func (opa *OAuthIntegrationForPartnerApplications) SetConditions(conditions []me
 
 func (opa *OAuthIntegrationForPartnerApplications) GetDeletionPolicy() DeletionPolicy {
 	if opa.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return opa.Spec.DeletionPolicy
@@ -8908,6 +9399,10 @@ func (opa *OAuthIntegrationForPartnerApplications) GetManagementPolicies() Manag
 
 func (opa *OAuthIntegrationForPartnerApplications) SetCreateOrAlter(val *bool) {
 	opa.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (opa *OAuthIntegrationForPartnerApplications) GetCommonStatus() *CommonStatus {
+	return &opa.Status.CommonStatus
 }
 
 func (opa *OAuthIntegrationForPartnerApplications) GetObservedGeneration() int64 {
@@ -8969,7 +9464,7 @@ func (pc *PrimaryConnection) SetConditions(conditions []metav1.Condition) {
 
 func (pc *PrimaryConnection) GetDeletionPolicy() DeletionPolicy {
 	if pc.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return pc.Spec.DeletionPolicy
@@ -9001,6 +9496,10 @@ func (pc *PrimaryConnection) GetManagementPolicies() ManagementPolicies {
 
 func (pc *PrimaryConnection) SetCreateOrAlter(val *bool) {
 	pc.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (pc *PrimaryConnection) GetCommonStatus() *CommonStatus {
+	return &pc.Status.CommonStatus
 }
 
 func (pc *PrimaryConnection) GetObservedGeneration() int64 {
@@ -9062,7 +9561,7 @@ func (sc *SecondaryConnection) SetConditions(conditions []metav1.Condition) {
 
 func (sc *SecondaryConnection) GetDeletionPolicy() DeletionPolicy {
 	if sc.Spec.DeletionPolicy == "" {
-		return DeletionPolicyDelete
+		return DeletionPolicyOrphan
 	}
 
 	return sc.Spec.DeletionPolicy
@@ -9094,6 +9593,10 @@ func (sc *SecondaryConnection) GetManagementPolicies() ManagementPolicies {
 
 func (sc *SecondaryConnection) SetCreateOrAlter(val *bool) {
 	sc.Spec.ManagementPolicies.CreateOrAlter = val
+}
+
+func (sc *SecondaryConnection) GetCommonStatus() *CommonStatus {
+	return &sc.Status.CommonStatus
 }
 
 func (sc *SecondaryConnection) GetObservedGeneration() int64 {

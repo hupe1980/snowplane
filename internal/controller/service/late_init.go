@@ -7,7 +7,6 @@ import (
 )
 
 // lateInitialize fills nil spec fields from the observed Snowflake state.
-// Only called during adoption (adoptionPolicy=adopt, first reconcile).
 func lateInitialize(obj *snowplanev1alpha1.Service, obs *reconciler.Observation[*snowflake.ServiceObservation]) bool {
 	detail := obs.Detail
 	if detail == nil || detail.ShowOutput == nil {

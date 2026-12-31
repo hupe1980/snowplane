@@ -18,9 +18,8 @@ import (
 func TestTag_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"tag-db", "TAG_DB", "tag-schema", "TAG_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -51,7 +50,7 @@ func TestTag_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.Tag{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.Tag{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -74,9 +73,8 @@ func TestTag_CreateLifecycle(t *testing.T) {
 func TestTag_DeleteWithOrphanPolicy(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"tag-orphan-db", "TAG_ORPHAN_DB", "tag-orphan-schema", "TAG_ORPHAN_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -121,7 +119,7 @@ func TestTag_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.Tag{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.Tag{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

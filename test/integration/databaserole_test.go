@@ -22,8 +22,7 @@ func TestDatabaseRole_CreateLifecycle(t *testing.T) {
 	dbK8s := "dbr-parent-db"
 	sfDB := "DBR_PARENT_DB"
 
-	_, cleanupDB := setupReadyDatabase(t, dbK8s, sfDB)
-	defer cleanupDB()
+	setupReadyDatabase(t, dbK8s, sfDB)
 
 	roleK8s := "dbrole-create-test"
 	sfRole := "DBROLE_CREATE_TEST"
@@ -78,7 +77,7 @@ func TestDatabaseRole_CreateLifecycle(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.DatabaseRole
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval, "database role should be cleaned up")
 }
 
@@ -119,8 +118,7 @@ func TestDatabaseRole_WaitForDatabaseReady(t *testing.T) {
 	}, neverDuration, defaultInterval, "database role should not become Ready without parent Database")
 
 	// Now create the parent Database.
-	_, cleanupDB := setupReadyDatabase(t, "wait-parent-db", "WAIT_DB")
-	defer cleanupDB()
+	setupReadyDatabase(t, "wait-parent-db", "WAIT_DB")
 
 	// The role should now become Ready.
 	require.Eventually(t, func() bool {
@@ -141,7 +139,7 @@ func TestDatabaseRole_WaitForDatabaseReady(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.DatabaseRole
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -151,8 +149,7 @@ func TestDatabaseRole_UpdateTriggersAlter(t *testing.T) {
 	dbK8s := "dbr-alter-parent"
 	sfDB := "DBR_ALTER_PARENT"
 
-	_, cleanupDB := setupReadyDatabase(t, dbK8s, sfDB)
-	defer cleanupDB()
+	setupReadyDatabase(t, dbK8s, sfDB)
 
 	roleK8s := "dbrole-alter-test"
 	sfRole := "DBROLE_ALTER_TEST"
@@ -236,7 +233,7 @@ func TestDatabaseRole_UpdateTriggersAlter(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.DatabaseRole
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -246,8 +243,7 @@ func TestDatabaseRole_DeleteWithOrphanPolicy(t *testing.T) {
 	dbK8s := "dbr-orphan-parent"
 	sfDB := "DBR_ORPHAN_PARENT"
 
-	_, cleanupDB := setupReadyDatabase(t, dbK8s, sfDB)
-	defer cleanupDB()
+	setupReadyDatabase(t, dbK8s, sfDB)
 
 	roleK8s := "dbrole-orphan-test"
 	sfRole := "DBROLE_ORPHAN_TEST"
@@ -296,7 +292,7 @@ func TestDatabaseRole_DeleteWithOrphanPolicy(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.DatabaseRole
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
@@ -308,8 +304,7 @@ func TestDatabaseRole_DriftDetection(t *testing.T) {
 	dbK8s := "dbr-drift-parent"
 	sfDB := "DBR_DRIFT_PARENT"
 
-	_, cleanupDB := setupReadyDatabase(t, dbK8s, sfDB)
-	defer cleanupDB()
+	setupReadyDatabase(t, dbK8s, sfDB)
 
 	roleK8s := "dbrole-drift-test"
 	sfRole := "DBROLE_DRIFT_TEST"
@@ -390,6 +385,6 @@ func TestDatabaseRole_DriftDetection(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.DatabaseRole
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }

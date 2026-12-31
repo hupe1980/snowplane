@@ -1,6 +1,7 @@
 package snowflake
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,7 +54,7 @@ func TestBuildCreateFunctionSQL(t *testing.T) {
 		got, err := buildCreateFunctionSQL(opts)
 		require.NoError(t, err)
 		assert.Equal(t,
-			`CREATE FUNCTION IF NOT EXISTS "DB"."SCH"."MY_FUNC"() RETURNS NUMBER LANGUAGE JAVASCRIPT AS $$return 1$$`,
+			`CREATE FUNCTION "DB"."SCH"."MY_FUNC"() RETURNS NUMBER LANGUAGE JAVASCRIPT AS $$return 1$$`,
 			got)
 	})
 
@@ -337,41 +338,27 @@ func TestBuildShowFunctionByIDSQL(t *testing.T) {
 
 func TestMatchProcedureArgTypes(t *testing.T) {
 	t.Parallel()
-
-	t.Run("ExactMatch", func(t *testing.T) {
-		t.Parallel()
-		assert.True(t, matchProcedureArgTypes("MY_PROC(VARCHAR, NUMBER) RETURN VARCHAR", "MY_PROC", []string{"VARCHAR", "NUMBER"}))
-	})
-
-	t.Run("CaseInsensitive", func(t *testing.T) {
-		t.Parallel()
-		assert.True(t, matchProcedureArgTypes("my_proc(varchar, number) RETURN VARCHAR", "MY_PROC", []string{"VARCHAR", "NUMBER"}))
-	})
-
-	t.Run("NoArgs", func(t *testing.T) {
-		t.Parallel()
-		assert.True(t, matchProcedureArgTypes("MY_PROC() RETURN VARCHAR", "MY_PROC", []string{}))
-	})
-
-	t.Run("Mismatch", func(t *testing.T) {
-		t.Parallel()
-		assert.False(t, matchProcedureArgTypes("MY_PROC(VARCHAR, NUMBER) RETURN VARCHAR", "MY_PROC", []string{"VARCHAR"}))
-	})
-
-	t.Run("DifferentTypes", func(t *testing.T) {
-		t.Parallel()
-		assert.False(t, matchProcedureArgTypes("MY_PROC(VARCHAR) RETURN VARCHAR", "MY_PROC", []string{"NUMBER"}))
-	})
-
-	t.Run("NameNotFound", func(t *testing.T) {
-		t.Parallel()
-		assert.False(t, matchProcedureArgTypes("OTHER_PROC(VARCHAR) RETURN VARCHAR", "MY_PROC", []string{"VARCHAR"}))
-	})
-
-	t.Run("NoParens", func(t *testing.T) {
-		t.Parallel()
-		assert.True(t, matchProcedureArgTypes("MY_PROC RETURN VARCHAR", "MY_PROC", []string{}))
-	})
+	for _, tc := range []struct {
+		args    string
+		want    []string
+		match   bool
+		invalid bool
+	}{
+		{"MY_PROC(VARCHAR, NUMBER) RETURN VARCHAR", []string{"VARCHAR", "NUMBER"}, true, false},
+		{"MY_PROC(varchar, number) RETURN VARCHAR", []string{"VARCHAR", "NUMBER"}, true, false},
+		{"MY_PROC(NUMBER(12,2), VARCHAR) RETURN VARCHAR", []string{"NUMBER(12,2)", "VARCHAR"}, true, false},
+		{"MY_PROC() RETURN VARCHAR", nil, true, false},
+		{"MY_PROC(VARCHAR, NUMBER) RETURN VARCHAR", []string{"VARCHAR"}, false, false},
+		{"MY_PROC(VARCHAR) RETURN VARCHAR", []string{"NUMBER"}, false, false},
+		{"OTHER_MY_PROC(VARCHAR) RETURN VARCHAR", []string{"VARCHAR"}, false, true},
+		{"my_proc() RETURN VARCHAR", nil, false, true},
+		{"MY_PROC RETURN VARCHAR", nil, false, true},
+		{"MY_PROC(NUMBER(12,2) RETURN VARCHAR", nil, false, true},
+	} {
+		got, err := matchProcedureArgTypes(tc.args, "MY_PROC", tc.want)
+		assert.Equal(t, tc.match, got, tc.args)
+		assert.Equal(t, tc.invalid, errors.Is(err, ErrInconclusiveObservation), tc.args)
+	}
 }
 
 func TestCreateFunctionOptions_Validate(t *testing.T) {

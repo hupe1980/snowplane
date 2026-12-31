@@ -50,7 +50,7 @@ func TestSharedDatabase_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.SharedDatabase{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.SharedDatabase{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -111,7 +111,7 @@ func TestSharedDatabase_UpdateTriggersAlter(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.SharedDatabase{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.SharedDatabase{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -184,7 +184,7 @@ func TestSharedDatabase_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.SharedDatabase{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.SharedDatabase{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

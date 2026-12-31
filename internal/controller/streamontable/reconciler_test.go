@@ -267,6 +267,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, s, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, s, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mys", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -304,6 +305,7 @@ func TestReconcile_UpdateComment(t *testing.T) {
 
 	r := newTestReconciler(mock, s, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, s, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mys", "default"))
 	require.NoError(t, err)
 
@@ -328,7 +330,9 @@ func TestReconcile_Delete(t *testing.T) {
 	var dropCalled bool
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.StreamObservation, error) {
+			return &snowflake.StreamObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "MY_STREAM", name.Name())
 			return nil
@@ -337,6 +341,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, s, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, s, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mys", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -368,6 +373,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, s, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, s, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mys", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

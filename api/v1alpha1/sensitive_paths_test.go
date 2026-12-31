@@ -31,6 +31,9 @@ func TestIsSensitiveStatusPath_UserPII(t *testing.T) {
 	t.Parallel()
 	assert.True(t, IsSensitiveStatusPath("User", ".status.showOutput.email"))
 	assert.True(t, IsSensitiveStatusPath("User", ".status.showOutput.loginName"))
+	for _, field := range []string{"displayName", "firstName", "middleName", "lastName"} {
+		assert.True(t, IsSensitiveStatusPath("User", ".status.showOutput."+field))
+	}
 	assert.True(t, IsSensitiveStatusPath("User", ".status.lastAppliedPasswordHash"))
 	assert.True(t, IsSensitiveStatusPath("User", ".status.lastAppliedRSAPublicKeyHash"))
 	assert.True(t, IsSensitiveStatusPath("User", ".status.describeOutput.rsaPublicKeyFp"))
@@ -96,4 +99,25 @@ func TestIsSensitiveStatusPath_PartialPrefixNoMatch(t *testing.T) {
 	// "describeOutputExtra" should NOT match the "describeOutput" prefix —
 	// the match must be exact or followed by a dot.
 	assert.False(t, IsSensitiveStatusPath("ExternalOAuthIntegration", ".status.describeOutputExtra"))
+}
+
+func TestIsSensitiveStatusPath_IncludesProtectedChildren(t *testing.T) {
+	t.Parallel()
+	assert.True(t, IsSensitiveStatusPath("User", ".status.showOutput"))
+	assert.True(t, IsSensitiveStatusPath("User", ".status.describeOutput"))
+	assert.True(t, IsSensitiveStatusPath("ExternalStage", ".status.showOutput"))
+	assert.False(t, IsSensitiveStatusPath("User", ".status.show"))
+	assert.False(t, IsSensitiveStatusPath("Database", ".status.showOutput"))
+}
+
+func TestIsSensitiveStatusPath_UntypedIntegrationOutput(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{
+		"OAuthIntegrationForCustomClients", "OAuthIntegrationForPartnerApplications",
+		"SCIMIntegration", "EmailNotificationIntegration", "QueueNotificationIntegration",
+		"WebhookNotificationIntegration",
+	} {
+		assert.True(t, IsSensitiveStatusPath(kind, ".status.describeOutput"), kind)
+		assert.True(t, IsSensitiveStatusPath(kind, ".status.describeOutput.anyKey"), kind)
+	}
 }

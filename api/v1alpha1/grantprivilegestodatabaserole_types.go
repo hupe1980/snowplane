@@ -129,7 +129,7 @@ func (r *GrantPrivilegesToDatabaseRole) ResolvedDatabaseRole() string {
 // Returns "ALL PRIVILEGES" when allPrivileges is true.
 func (s *GrantPrivilegesToDatabaseRoleSpec) ResolvedPrivilege() string {
 	if s.AllPrivileges {
-		return "ALL PRIVILEGES"
+		return allPrivileges
 	}
 
 	return s.Privilege

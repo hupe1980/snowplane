@@ -2,10 +2,10 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: GrantPrivilegesToAccountRole
 metadata:
   name: usage-on-my-db
-  namespace: default
+  namespace: snowplane-system
 spec:
   privilege: USAGE
-  on:
+  "on":
     accountObject:
       objectType: DATABASE
       objectName: MY_DB

@@ -9,13 +9,14 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -26,6 +27,7 @@ import (
 	_ "go.uber.org/automaxprocs"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
+	"github.com/hupe1980/snowplane/cmd/manager/probes"
 	"github.com/hupe1980/snowplane/internal/circuitbreaker"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
 	accountrolectl "github.com/hupe1980/snowplane/internal/controller/accountrole"
@@ -43,6 +45,7 @@ import (
 	cortexsearchservicectl "github.com/hupe1980/snowplane/internal/controller/cortexsearchservice"
 	database "github.com/hupe1980/snowplane/internal/controller/database"
 	databaserolectl "github.com/hupe1980/snowplane/internal/controller/databaserole"
+	dbtprojectctl "github.com/hupe1980/snowplane/internal/controller/dbtproject"
 	dynamictablectl "github.com/hupe1980/snowplane/internal/controller/dynamictable"
 	emailnotificationintegrationctl "github.com/hupe1980/snowplane/internal/controller/emailnotificationintegration"
 	externalfunctionctl "github.com/hupe1980/snowplane/internal/controller/externalfunction"
@@ -129,7 +132,8 @@ import (
 )
 
 // version is set at build time via -ldflags "-X main.version=vX.Y.Z".
-var version = "dev" //nolint:gochecknoglobals // build-time injection
+var version = "dev"      //nolint:gochecknoglobals // build-time injection
+var revision = "unknown" //nolint:gochecknoglobals // build-time injection
 
 var (
 	scheme   = runtime.NewScheme()
@@ -219,6 +223,7 @@ func main() {
 	var enableAlphaResources bool
 	var disableControllers string
 	var watchNamespaces string
+	var watchSecrets bool
 	var cbFailureThreshold int
 	var cbResetTimeout time.Duration
 	var allowedRoles string
@@ -245,14 +250,13 @@ func main() {
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 3,
 		"The maximum number of concurrent reconciles per controller.")
 	flag.Float64Var(&rateLimitQPS, "rate-limit-qps", 10,
-		"Maximum sustained queries per second to Snowflake per controller per provider (0 = disabled).")
+		"Managed reconciliations per second per controller and ProviderConfig in this process (0 = disabled).")
 	flag.IntVar(&rateLimitBurst, "rate-limit-burst", 20,
-		"Maximum burst size for the per-controller Snowflake API rate limiter.")
+		"Maximum burst of managed reconciliations per controller and ProviderConfig.")
 	flag.Float64Var(&accountRateLimitQPS, "account-rate-limit-qps", 50,
-		"Maximum aggregate queries per second to Snowflake per account (provider). "+
-			"Caps total QPS across all controllers for a given Snowflake account (0 = disabled).")
+		"Managed reconciliations per second per ProviderConfig across controllers in this process (0 = disabled).")
 	flag.IntVar(&accountRateLimitBurst, "account-rate-limit-burst", 100,
-		"Maximum burst size for the per-account aggregate Snowflake API rate limiter.")
+		"Maximum burst of managed reconciliations shared by controllers using the same ProviderConfig.")
 	flag.DurationVar(&requeueInterval, "requeue-interval", 5*time.Minute,
 		"How often each reconciler re-observes Snowflake state for drift detection.")
 	flag.BoolVar(&enableAlphaResources, "enable-alpha-resources", true,
@@ -260,6 +264,8 @@ func main() {
 	flag.StringVar(&disableControllers, "disable-controllers", "",
 		"Comma-separated list of controller names to disable (e.g. \"grantprivilegestoaccountrole,internalstage,view\"). "+
 			"Pass an invalid name to see the full list of valid controller names.")
+	flag.BoolVar(&watchSecrets, "watch-secrets", true,
+		"Watch Secrets for credential and export changes. Disable for WIF-only setups without Secret list/watch permissions.")
 	flag.StringVar(&watchNamespaces, "watch-namespaces", "",
 		"Comma-separated list of namespaces to watch. If empty, all namespaces are watched.")
 	flag.StringVar(&leaderElectionID, "leader-election-id", "snowplane-leader-election",
@@ -269,15 +275,15 @@ func main() {
 	flag.DurationVar(&cbResetTimeout, "circuit-breaker-reset-timeout", 60*time.Second,
 		"How long the circuit breaker stays open before allowing a probe request.")
 	flag.StringVar(&allowedRoles, "allowed-roles", "",
-		"Comma-separated allowlist of Snowflake roles permitted in ProviderConfig (case-insensitive). "+
-			"If empty, all roles are allowed. Example: \"SYSADMIN,USERADMIN,DATA_ENGINEER\".")
+		"Comma-separated allowlist of Snowflake roles permitted in ProviderConfig and spec.useRole (case-insensitive). "+
+			"When set, ProviderConfig must specify a role. Example: \"SYSADMIN,USERADMIN,DATA_ENGINEER\".")
 	flag.DurationVar(&snowflakeOpTimeout, "snowflake-op-timeout", 60*time.Second,
 		"Per-operation timeout for Snowflake CRUD calls (Observe, Create, Alter, Drop).")
 	flag.BoolVar(&enableSQLStatement, "enable-sql-statement", false,
 		"Enable the SQLStatement escape-hatch controller. "+
 			"This allows executing arbitrary SQL against Snowflake — use with caution.")
 	flag.StringVar(&sqlStatementDenylist, "sql-statement-denylist", "",
-		"Comma-separated list of SQL keyword patterns to block in SQLStatement execute/revert SQL. "+
+		"Comma-separated list of SQL keyword patterns to block in SQLStatement execute, observe and revert SQL. "+
 			"Example: \"DROP DATABASE,ALTER USER,DROP SCHEMA\". Empty means no denylist (all statements allowed).")
 	flag.BoolVar(&enableWebhook, "enable-webhook", false,
 		"Enable the ownership-conflict validating admission webhook.")
@@ -300,7 +306,12 @@ func main() {
 
 	opts := zap.Options{Development: developmentMode}
 	opts.BindFlags(flag.CommandLine)
+	showVersion := flag.Bool("version", false, "Print the manager version and source revision, then exit.")
 	flag.Parse()
+	if *showVersion {
+		fmt.Printf("snowplane %s %s\n", version, revision)
+		return
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
@@ -346,6 +357,12 @@ func main() {
 		LeaderElectionID:       leaderElectionID,
 	}
 
+	if !watchSecrets {
+		// Avoid starting a lazy Secret informer on the first direct Secret read.
+		// The API server still enforces the service account's get permission.
+		mgrOpts.Client.Cache = &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}}}
+	}
+
 	// Configure the webhook server when the ownership webhook is enabled.
 	if enableWebhook {
 		mgrOpts.WebhookServer = ctrlwebhook.NewServer(ctrlwebhook.Options{
@@ -380,11 +397,10 @@ func main() {
 	}
 
 	// Create shared client factory.
-	factory := clientfactory.NewClientFactory().
-		WithStartupGrace(30 * time.Second) // L-2: grace period before readiness probe checks Snowflake connectivity
+	factory := clientfactory.NewClientFactory()
 	defer factory.Close()
 
-	// Create shared rate limiter with hierarchical per-controller + per-account budgets.
+	// Each process shares one provider budget across controllers.
 	rl := ratelimit.New(ratelimit.Options{
 		QPS:          rateLimitQPS,
 		Burst:        rateLimitBurst,
@@ -403,6 +419,7 @@ func main() {
 
 	// Parse role allowlist.
 	allowedRolesSet := parseAllowedRoles(allowedRoles)
+	factory.WithAllowedRoles(allowedRolesSet)
 
 	// Configure sharding predicate and emit shard info metric.
 	var shardPred predicate.Predicate
@@ -422,8 +439,7 @@ func main() {
 		sanitize.NewSafeRecorderFromEvents(mgr.GetEventRecorder("providerconfig-controller")),
 		rl,
 		cb,
-		allowedRolesSet,
-	).WithRequeueInterval(requeueInterval).WithSnowflakeOpTimeout(snowflakeOpTimeout).SetupWithManager(mgr, maxConcurrentReconciles); err != nil {
+	).WithRequeueInterval(requeueInterval).WithSnowflakeOpTimeout(snowflakeOpTimeout).SetupWithManager(mgr, maxConcurrentReconciles, shardPred, watchSecrets); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "ProviderConfig")
 		os.Exit(1)
 	}
@@ -435,7 +451,12 @@ func main() {
 
 	// Shared controller configuration. Per-controller Disabled override
 	// is applied in the registration loop below.
+	claimNamespace := os.Getenv("POD_NAMESPACE")
+	if claimNamespace == "" {
+		claimNamespace = "snowplane-system"
+	}
 	cfg := reconciler.SetupConfig{
+		ClaimNamespace:          claimNamespace,
 		Manager:                 mgr,
 		CircuitBreaker:          cb,
 		RequeueInterval:         requeueInterval,
@@ -534,6 +555,7 @@ func main() {
 		{"service", servicectl.NewReconciler(kc, factory, controllerRec("service"), rl)},
 		{"imagerepository", imagerepositoryctl.NewReconciler(kc, factory, controllerRec("imagerepository"), rl)},
 		{"gitrepository", gitrepositoryctl.NewReconciler(kc, factory, controllerRec("gitrepository"), rl)},
+		{"dbtproject", dbtprojectctl.NewReconciler(kc, factory, controllerRec("dbtproject"), rl)},
 		{"streamlit", streamlitctl.NewReconciler(kc, factory, controllerRec("streamlit"), rl)},
 		{"oauthintegrationforcustomclients", oauthccctl.NewReconciler(kc, factory, controllerRec("oauthintegrationforcustomclients"), rl)},
 		{"oauthintegrationforpartnerapplications", oauthpactl.NewReconciler(kc, factory, controllerRec("oauthintegrationforpartnerapplications"), rl)},
@@ -571,7 +593,7 @@ func main() {
 		if err := fieldexportctl.NewReconciler(
 			kc,
 			sanitize.NewSafeRecorderFromEvents(mgr.GetEventRecorder("fieldexport-controller")),
-		).SetupWithManager(mgr, maxConcurrentReconciles, shardPred); err != nil {
+		).SetupWithManager(mgr, maxConcurrentReconciles, shardPred, watchSecrets); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "FieldExport")
 			os.Exit(1)
 		}
@@ -609,18 +631,14 @@ func main() {
 		setupLog.Info("ownership webhook registered", "port", webhookPort)
 	}
 
-	// Health checks.
-	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up health check")
-		os.Exit(1)
-	}
-	if err := mgr.AddReadyzCheck("readyz", factory.CheckHealth); err != nil {
-		setupLog.Error(err, "unable to set up ready check")
+	shutdown := ctrl.SetupSignalHandler()
+	if err := probes.Register(shutdown, mgr, enableWebhook); err != nil {
+		setupLog.Error(err, "unable to set up manager health checks")
 		os.Exit(1)
 	}
 
 	setupLog.Info("starting manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(shutdown); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}

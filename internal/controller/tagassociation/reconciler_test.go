@@ -259,6 +259,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, ta, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -295,6 +296,7 @@ func TestReconcile_UpdateWithChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, ta, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -337,6 +339,7 @@ func TestReconcile_DriftCorrection(t *testing.T) {
 	r := newTestReconciler(mock, ta, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 	rec := r.Recorder.(*record.FakeRecorder)
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	_, err = r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.NoError(t, err)
 	assert.True(t, setTagCalled, "SetTag should be called for drift correction")
@@ -388,6 +391,7 @@ func TestReconcile_DriftDetectOnly(t *testing.T) {
 	r := newTestReconciler(mock, ta, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 	rec := r.Recorder.(*record.FakeRecorder)
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.NoError(t, err)
 	assert.False(t, setTagCalled, "SetTag should NOT be called with detect-only policy")
@@ -418,6 +422,10 @@ func TestReconcile_DeleteTagAssociation(t *testing.T) {
 	var unsetCalled bool
 
 	mock := &mockService{
+		observeFn: func(context.Context, snowflake.TagAssociationIdentifier) (*snowflake.TagAssociationObservation, error) {
+			return &snowflake.TagAssociationObservation{Exists: true}, nil
+		},
+
 		unsetTagFn: func(_ context.Context, opts snowflake.UnsetTagOptions) error {
 			unsetCalled = true
 			assert.Equal(t, "\"DB\".\"SCHEMA\".\"MY_TAG\"", opts.TagName)
@@ -429,6 +437,7 @@ func TestReconcile_DeleteTagAssociation(t *testing.T) {
 
 	r := newTestReconciler(mock, ta, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -459,6 +468,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, ta, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -481,6 +491,7 @@ func TestReconcile_DeleteAlreadyGone(t *testing.T) {
 
 	r := newTestReconciler(mock, ta, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -495,6 +506,10 @@ func TestReconcile_DeleteUnsetFails(t *testing.T) {
 	ta.DeletionTimestamp = &now
 
 	mock := &mockService{
+		observeFn: func(context.Context, snowflake.TagAssociationIdentifier) (*snowflake.TagAssociationObservation, error) {
+			return &snowflake.TagAssociationObservation{Exists: true}, nil
+		},
+
 		unsetTagFn: func(_ context.Context, _ snowflake.UnsetTagOptions) error {
 			return fmt.Errorf("unset failed")
 		},
@@ -502,6 +517,7 @@ func TestReconcile_DeleteUnsetFails(t *testing.T) {
 
 	r := newTestReconciler(mock, ta, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unset failed")
@@ -542,7 +558,7 @@ func TestReconcile_ObserveError(t *testing.T) {
 // Tests: Deletion with missing ProviderConfig
 // --------------------------------------------------------------------------
 
-func TestReconcile_DeleteUnblockedWhenProviderConfigMissing(t *testing.T) {
+func TestReconcile_DeleteUnboundWithoutProvider(t *testing.T) {
 	t.Parallel()
 
 	ta := newTestTA("myta", "default")
@@ -699,6 +715,7 @@ func TestReconcile_UseRole_PassedToServiceFactory(t *testing.T) {
 		GVK: snowplanev1alpha1.GroupVersion.WithKind("TagAssociation"),
 	}
 
+	testutil.BindManaged(t, r.Client, ta, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myta", "default"))
 	require.NoError(t, err)
 

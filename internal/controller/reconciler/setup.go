@@ -1,6 +1,7 @@
 package reconciler
 
 import (
+	"fmt"
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -15,6 +16,9 @@ import (
 type SetupConfig struct {
 	// Manager is the controller-runtime manager used for registration.
 	Manager ctrl.Manager
+
+	// ClaimNamespace is the protected namespace for UID ownership records.
+	ClaimNamespace string
 
 	// CircuitBreaker provides per-provider failure isolation.
 	CircuitBreaker *circuitbreaker.Breaker
@@ -56,6 +60,13 @@ type Registerable interface {
 // It is the single entry-point for controller wiring, replacing the repeated
 // With*().With*().SetupWithManager() chains.
 func (r *GenericReconciler[T, S, D]) Setup(cfg SetupConfig) error {
+	if cfg.Manager == nil {
+		return fmt.Errorf("a manager is required")
+	}
+	if cfg.ClaimNamespace == "" {
+		return fmt.Errorf("a protected claim namespace is required")
+	}
+	r.claims = &claimStore{namespace: cfg.ClaimNamespace, writer: r.Client, reader: cfg.Manager.GetAPIReader()}
 	if cfg.ShardPredicate != nil {
 		r.shardPredicate = cfg.ShardPredicate
 	}

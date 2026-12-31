@@ -175,7 +175,7 @@ func TestCEL_Database_Defaults(t *testing.T) {
 	var fresh snowplanev1alpha1.Database
 	require.NoError(t, k8sClient.Get(ctx, types.NamespacedName{Name: db.Name, Namespace: db.Namespace}, &fresh))
 
-	assert.Equal(t, snowplanev1alpha1.DeletionPolicyDelete, fresh.Spec.DeletionPolicy, "deletionPolicy should default to Delete")
+	assert.Equal(t, snowplanev1alpha1.DeletionPolicyOrphan, fresh.Spec.DeletionPolicy, "deletionPolicy should default to Orphan")
 	assert.Equal(t, "default", fresh.Spec.ProviderRef.Name, "providerRef.name should default to 'default'")
 }
 

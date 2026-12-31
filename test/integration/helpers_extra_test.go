@@ -6,9 +6,10 @@
 package integration
 
 import (
+	ctrl "sigs.k8s.io/controller-runtime"
+
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
-	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 // ---------------------------------------------------------------------------

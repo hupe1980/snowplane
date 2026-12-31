@@ -1,0 +1,14 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: WebhookNotificationIntegration
+metadata:
+  name: orders-webhook-notification-integration
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_WEBHOOK_NOTIFICATION_INTEGRATION
+  webhookURL: https://hooks.example.com/orders
+  enabled: false

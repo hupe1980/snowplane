@@ -21,7 +21,7 @@ func objWithAnnotations(ann map[string]string) *unstructured.Unstructured {
 	return u
 }
 
-func TestAnnotationChangedPredicate_Update(t *testing.T) {
+func TestLifecycleChangedPredicate_Update(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
@@ -48,6 +48,11 @@ func TestAnnotationChangedPredicate_Update(t *testing.T) {
 			oldAnn: map[string]string{},
 			newAnn: map[string]string{"argocd.argoproj.io/tracking-id": "some-id"},
 			want:   false,
+		},
+		"ManualTrigger": {
+			newAnn: map[string]string{snowplanev1alpha1.AnnotationReconcileTrigger: "2"},
+			oldAnn: map[string]string{snowplanev1alpha1.AnnotationReconcileTrigger: "1"},
+			want:   true,
 		},
 		"ForceNew_Added": {
 			oldAnn: map[string]string{},
@@ -139,7 +144,7 @@ func TestAnnotationChangedPredicate_Update(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			p := AnnotationChangedPredicate{}
+			p := LifecycleChangedPredicate{}
 			got := p.Update(event.UpdateEvent{
 				ObjectOld: objWithAnnotations(tc.oldAnn),
 				ObjectNew: objWithAnnotations(tc.newAnn),
@@ -149,10 +154,10 @@ func TestAnnotationChangedPredicate_Update(t *testing.T) {
 	}
 }
 
-func TestAnnotationChangedPredicate_Update_NilObjects(t *testing.T) {
+func TestLifecycleChangedPredicate_Update_NilObjects(t *testing.T) {
 	t.Parallel()
 
-	p := AnnotationChangedPredicate{}
+	p := LifecycleChangedPredicate{}
 
 	assert.False(t, p.Update(event.UpdateEvent{
 		ObjectOld: nil,
@@ -170,10 +175,10 @@ func TestAnnotationChangedPredicate_Update_NilObjects(t *testing.T) {
 	}), "both nil should return false")
 }
 
-func TestAnnotationChangedPredicate_Create(t *testing.T) {
+func TestLifecycleChangedPredicate_Create(t *testing.T) {
 	t.Parallel()
 
-	p := AnnotationChangedPredicate{}
+	p := LifecycleChangedPredicate{}
 
 	// Create events inherit from predicate.Funcs which defaults to true.
 	assert.True(t, p.Create(event.CreateEvent{
@@ -181,10 +186,10 @@ func TestAnnotationChangedPredicate_Create(t *testing.T) {
 	}))
 }
 
-func TestAnnotationChangedPredicate_Delete(t *testing.T) {
+func TestLifecycleChangedPredicate_Delete(t *testing.T) {
 	t.Parallel()
 
-	p := AnnotationChangedPredicate{}
+	p := LifecycleChangedPredicate{}
 
 	// Delete events inherit from predicate.Funcs which defaults to true.
 	assert.True(t, p.Delete(event.DeleteEvent{
@@ -192,10 +197,10 @@ func TestAnnotationChangedPredicate_Delete(t *testing.T) {
 	}))
 }
 
-func TestAnnotationChangedPredicate_Generic(t *testing.T) {
+func TestLifecycleChangedPredicate_Generic(t *testing.T) {
 	t.Parallel()
 
-	p := AnnotationChangedPredicate{}
+	p := LifecycleChangedPredicate{}
 
 	// Generic events inherit from predicate.Funcs which defaults to true.
 	assert.True(t, p.Generic(event.GenericEvent{
@@ -206,7 +211,7 @@ func TestAnnotationChangedPredicate_Generic(t *testing.T) {
 func TestDesiredStateChanged_SpecChange(t *testing.T) {
 	t.Parallel()
 
-	p := DesiredStateChanged()
+	p := DesiredStateChanged("snowplane.test/database")
 
 	oldObj := objWithAnnotations(nil)
 	oldObj.SetGeneration(1)
@@ -223,7 +228,7 @@ func TestDesiredStateChanged_SpecChange(t *testing.T) {
 func TestDesiredStateChanged_AnnotationChange(t *testing.T) {
 	t.Parallel()
 
-	p := DesiredStateChanged()
+	p := DesiredStateChanged("snowplane.test/database")
 
 	oldObj := objWithAnnotations(map[string]string{})
 	oldObj.SetGeneration(1)
@@ -240,7 +245,7 @@ func TestDesiredStateChanged_AnnotationChange(t *testing.T) {
 func TestDesiredStateChanged_StatusOnly(t *testing.T) {
 	t.Parallel()
 
-	p := DesiredStateChanged()
+	p := DesiredStateChanged("snowplane.test/database")
 
 	// Simulate a status-only update: same generation, same annotations.
 	oldObj := objWithAnnotations(map[string]string{snowplanev1alpha1.AnnotationForceNew: "true"})
@@ -258,7 +263,7 @@ func TestDesiredStateChanged_StatusOnly(t *testing.T) {
 func TestDesiredStateChanged_NonSnowplaneAnnotation(t *testing.T) {
 	t.Parallel()
 
-	p := DesiredStateChanged()
+	p := DesiredStateChanged("snowplane.test/database")
 
 	oldObj := objWithAnnotations(map[string]string{})
 	oldObj.SetGeneration(3)
@@ -275,7 +280,7 @@ func TestDesiredStateChanged_NonSnowplaneAnnotation(t *testing.T) {
 func TestDesiredStateChanged_InternalAnnotation(t *testing.T) {
 	t.Parallel()
 
-	p := DesiredStateChanged()
+	p := DesiredStateChanged("snowplane.test/database")
 
 	oldObj := objWithAnnotations(map[string]string{})
 	oldObj.SetGeneration(3)
@@ -297,7 +302,9 @@ func TestSnowplaneAnnotations_Completeness(t *testing.T) {
 	// spec.managementPolicies — spec changes bump generation and are handled
 	// by GenerationChangedPredicate, no annotation entry needed.
 	expected := map[string]bool{
+		snowplanev1alpha1.AnnotationReconcileTrigger:    true,
 		snowplanev1alpha1.AnnotationForceNew:            true,
+		snowplanev1alpha1.AnnotationForceDestroy:        true,
 		snowplanev1alpha1.AnnotationAllowDangerousGrant: true,
 		snowplanev1alpha1.AnnotationAbandonOnDelete:     true,
 	}
@@ -321,7 +328,7 @@ func TestSnowplaneAnnotations_Completeness(t *testing.T) {
 func TestDesiredStateChanged_CreateEvent(t *testing.T) {
 	t.Parallel()
 
-	p := DesiredStateChanged()
+	p := DesiredStateChanged("snowplane.test/database")
 
 	// Create events should always pass through (new resources need reconciliation).
 	assert.True(t, p.Create(event.CreateEvent{
@@ -334,7 +341,7 @@ func TestDesiredStateChanged_CreateEvent(t *testing.T) {
 func TestDesiredStateChanged_DeleteEvent(t *testing.T) {
 	t.Parallel()
 
-	p := DesiredStateChanged()
+	p := DesiredStateChanged("snowplane.test/database")
 
 	// Delete events should always pass through (finalizer processing).
 	assert.True(t, p.Delete(event.DeleteEvent{
@@ -342,4 +349,43 @@ func TestDesiredStateChanged_DeleteEvent(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "test"},
 		},
 	}))
+}
+
+func TestDesiredStateChanged_DeletionStarts(t *testing.T) {
+	t.Parallel()
+	obj := objWithAnnotations(nil)
+	deleting := obj.DeepCopy()
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	p := DesiredStateChanged("snowplane.test/database")
+	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: obj, ObjectNew: deleting}))
+	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: deleting, ObjectNew: deleting.DeepCopy()}))
+}
+
+func BenchmarkDesiredStateChanged(b *testing.B) {
+	p := DesiredStateChanged("snowplane.test/database")
+	obj := objWithAnnotations(nil)
+	e := event.UpdateEvent{ObjectOld: obj, ObjectNew: obj.DeepCopy()}
+	b.ReportAllocs()
+	for b.Loop() {
+		if p.Update(e) {
+			b.Fatal("status update enqueued")
+		}
+	}
+}
+
+func TestFinalizerRegistrationResumesOnlyItsOwner(t *testing.T) {
+	t.Parallel()
+	const owned = "snowplane.test/database"
+	p := DesiredStateChanged(owned)
+	old := objWithAnnotations(nil)
+	other := old.DeepCopy()
+	other.SetFinalizers([]string{"example.org/other"})
+	registered := other.DeepCopy()
+	registered.SetFinalizers([]string{"example.org/other", owned})
+	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: other}))
+	added := event.UpdateEvent{ObjectOld: other, ObjectNew: registered}
+	assert.True(t, p.Update(added))
+	assert.False(t, DesiredStateChanged("").Update(added))
+	assert.False(t, p.Update(event.UpdateEvent{ObjectOld: registered, ObjectNew: registered.DeepCopy()}))
 }

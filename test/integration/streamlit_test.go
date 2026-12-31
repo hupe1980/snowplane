@@ -9,8 +9,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
@@ -27,8 +29,7 @@ func TestStreamlit_CreateLifecycle(t *testing.T) {
 	stK8s := "streamlit-create-test"
 	sfSt := "STREAMLIT_CREATE_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var created atomic.Bool
 
@@ -89,7 +90,7 @@ func TestStreamlit_CreateLifecycle(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Streamlit
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval, "streamlit should be cleaned up")
 }
 
@@ -103,8 +104,7 @@ func TestStreamlit_DeleteWithOrphanPolicy(t *testing.T) {
 	stK8s := "streamlit-orphan-test"
 	sfSt := "STREAMLIT_ORPHAN_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var (
 		created atomic.Bool
@@ -150,7 +150,7 @@ func TestStreamlit_DeleteWithOrphanPolicy(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Streamlit
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
@@ -166,8 +166,7 @@ func TestStreamlit_UpdateComment(t *testing.T) {
 	stK8s := "streamlit-alter-test"
 	sfSt := "STREAMLIT_ALTER_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var (
 		created    atomic.Bool
@@ -253,6 +252,97 @@ func TestStreamlit_UpdateComment(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Streamlit
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
+}
+
+func TestStreamlit_SourceIsCreationOnly(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStreamlit("streamlit-source-once", "SOURCE_ONCE", "db", "schema")
+	st.Spec.From = ptr("@STAGE/reviewed")
+	st.Spec.Paused = true
+	require.NoError(t, k8sClient.Create(ctx, st))
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), st) })
+	for _, change := range []*string{nil, ptr("@STAGE/other")} {
+		updated := st.DeepCopy()
+		updated.Spec.From = change
+		err := k8sClient.Patch(ctx, updated, client.MergeFrom(st))
+		require.True(t, apierrors.IsInvalid(err), "expected immutable source validation, got %v", err)
+		require.ErrorContains(t, err, "spec.from is immutable")
+	}
+}
+
+// Withdraw managed egress only after a conclusive observation. Mark the
+// change verified only when a second read confirms the removal.
+func TestStreamlitWithdrawAccess(t *testing.T) {
+	resetMocks()
+	const database, schema, appName = "ST_ACCESS_DB", "ST_ACCESS_SCHEMA", "SALES"
+	setupReadyDatabaseAndSchema(t, "st-access-db", database, "st-access-schema", schema)
+	app := newTestStreamlit("st-access", appName, "st-access-db", "st-access-schema")
+	app.Spec.ExternalAccessIntegrations = []string{"Egress"}
+	key := client.ObjectKeyFromObject(app)
+	var created, blocked, cleared atomic.Bool
+	var writes atomic.Int32
+	streamlitMockSvc.SetCreate(func(_ context.Context, opts snowflake.CreateStreamlitOptions) error {
+		assert.Equal(t, []string{"Egress"}, opts.ExternalAccessIntegrations)
+		created.Store(true)
+		return nil
+	})
+	streamlitMockSvc.SetObserve(func(_ context.Context, _ snowflake.SchemaObjectIdentifier) (*snowflake.StreamlitObservation, error) {
+		if !created.Load() {
+			return &snowflake.StreamlitObservation{}, nil
+		}
+		obs := streamlitObservation(appName, database, schema, "APP_OWNER", "main.py")
+		switch {
+		case blocked.Load():
+			obs.DescribeOutput.ExternalAccessState = snowplanev1alpha1.StreamlitAccessSecrets
+		case cleared.Load():
+			obs.DescribeOutput.ExternalAccessState = snowplanev1alpha1.StreamlitAccessNone
+		default:
+			obs.DescribeOutput.ExternalAccessState = snowplanev1alpha1.StreamlitAccessIntegrations
+			obs.DescribeOutput.ExternalAccessIntegrations = []string{"Egress"}
+		}
+		return obs, nil
+	})
+	streamlitMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterStreamlitOptions) error {
+		writes.Add(1)
+		assert.Equal(t, []string{"EXTERNAL_ACCESS_INTEGRATIONS"}, opts.UnsetFields)
+		assert.Nil(t, opts.MainFile)
+		cleared.Store(true)
+		return nil
+	})
+	require.NoError(t, k8sClient.Create(ctx, app))
+	t.Cleanup(func() {
+		require.NoError(t, k8sClient.Delete(ctx, app))
+		require.Eventually(t, func() bool { return isDeleted(key, &snowplanev1alpha1.Streamlit{}) }, defaultTimeout, defaultInterval)
+	})
+	wait := func(generation int64, outcome string) *snowplanev1alpha1.Streamlit {
+		t.Helper()
+		var current snowplanev1alpha1.Streamlit
+		require.Eventually(t, func() bool {
+			if k8sClient.Get(ctx, key, &current) != nil {
+				return false
+			}
+			c := current.Status.Comparison
+			return c != nil && c.ObservedGeneration == generation && c.Outcome == outcome && conditions.IsTrue(&current, snowplanev1alpha1.TypeReady) == (outcome == "Match")
+		}, defaultTimeout, defaultInterval)
+		return &current
+	}
+	current := wait(app.Generation, "Match")
+	require.Contains(t, current.Status.TrackedParameters, "EXTERNAL_ACCESS_INTEGRATIONS")
+	blocked.Store(true)
+	current.Spec.ExternalAccessIntegrations = nil
+	current.Spec.MainFile = nil
+	require.NoError(t, k8sClient.Update(ctx, current))
+	current = wait(current.Generation, "Incomplete")
+	require.Equal(t, snowplanev1alpha1.StreamlitAccessSecrets, current.Status.DescribeOutput.ExternalAccessState)
+	require.Equal(t, []string{"spec.externalAccessIntegrations"}, current.Status.Comparison.Fields)
+	require.Zero(t, writes.Load())
+	blocked.Store(false)
+	// A new desired generation wakes the pending comparison immediately.
+	current.Spec.MainFile = new("main.py")
+	require.NoError(t, k8sClient.Update(ctx, current))
+	current = wait(current.Generation, "Match")
+	require.NotContains(t, current.Status.TrackedParameters, "EXTERNAL_ACCESS_INTEGRATIONS")
+	require.Equal(t, int32(1), writes.Load())
 }

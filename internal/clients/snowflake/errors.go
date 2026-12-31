@@ -3,9 +3,8 @@ package snowflake
 import (
 	"errors"
 	"fmt"
-	"strings"
 
-	gosnowflake "github.com/snowflakedb/gosnowflake"
+	gosnowflake "github.com/snowflakedb/gosnowflake/v2"
 )
 
 // Snowflake SQL error codes mapped to sentinel errors.
@@ -25,9 +24,6 @@ const (
 
 	// Statement timed out.
 	ErrCodeStatementTimeout = 604
-
-	// CREATE OR ALTER is not supported on the account.
-	ErrCodeCreateOrAlterUnsupported = 2032
 
 	// Account is locked/suspended.
 	ErrCodeAccountLocked = 260009
@@ -49,7 +45,8 @@ var errorCodeMap = map[int]error{
 
 // Sentinel errors for common Snowflake failure conditions.
 var (
-	// ErrObjectNotFound indicates that a SHOW command returned no rows.
+	// ErrObjectNotFound means a complete SHOW had no visible exact match.
+	// It does not prove that the object is absent or that a DROP succeeded.
 	ErrObjectNotFound = errors.New("snowflake: object not found")
 
 	// ErrObjectNotExistOrNotAuthorized maps to SQL state 02000.
@@ -138,35 +135,6 @@ func IsRoleSwitchFailed(err error) bool {
 // IsConnectionFailed reports whether err (or any error in its chain) is ErrConnectionFailed.
 func IsConnectionFailed(err error) bool {
 	return err != nil && errors.Is(err, ErrConnectionFailed)
-}
-
-// IsCreateOrAlterUnsupported checks whether err indicates that the
-// CREATE OR ALTER syntax is not supported by the Snowflake account.
-// It checks for a structured gosnowflake.SnowflakeError with code 2032,
-// then falls back to targeted string matching for "UNSUPPORTED" and
-// "UNEXPECTED 'OR'" — but NOT generic "SYNTAX ERROR", which would
-// misclassify legitimate SQL typos as CoA-unsupported (see FINDINGS H4).
-func IsCreateOrAlterUnsupported(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	// Prefer structured error code matching.
-	var sfErr *gosnowflake.SnowflakeError
-	if errors.As(err, &sfErr) && sfErr.Number == ErrCodeCreateOrAlterUnsupported {
-		return true
-	}
-
-	// Targeted fallback: only match patterns that unambiguously indicate
-	// CREATE OR ALTER is not supported. "SYNTAX ERROR" is intentionally
-	// excluded — it is too broad and would swallow genuine user SQL errors
-	// (missing commas, invalid types, etc.), causing silent fallback to
-	// CREATE IF NOT EXISTS and leaving the user wondering why their
-	// spec changes are ignored.
-	msg := strings.ToUpper(err.Error())
-
-	return strings.Contains(msg, "UNSUPPORTED") ||
-		strings.Contains(msg, "UNEXPECTED 'OR'")
 }
 
 // MapSnowflakeError wraps err with the matching sentinel error from errorCodeMap.

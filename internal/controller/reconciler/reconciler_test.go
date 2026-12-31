@@ -18,8 +18,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	gosnowflake "github.com/snowflakedb/gosnowflake"
-
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
@@ -292,7 +290,7 @@ func TestReconcile_Create_Success(t *testing.T) {
 		},
 	}
 	r := newTestReconciler(adapter, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-	// First reconcile adds finalizer and requeues.
+	// The first pass adds the finalizer. Its watch event starts the next pass.
 	_, err := r.Reconcile(context.Background(), reconcileReq())
 	require.NoError(t, err)
 	// Second reconcile executes create (including post-create observe).
@@ -337,6 +335,7 @@ func TestReconcile_Update_NoChanges(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -360,6 +359,7 @@ func TestReconcile_Update_WithChanges(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	alterCalled := false
 	adapter := &mockAdapter{
@@ -391,10 +391,13 @@ func TestReconcile_Delete_WithDeletionPolicyDelete(t *testing.T) {
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	dropCalled := false
 	adapter := &mockAdapter{
-		dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
+		observeFn: func(context.Context, any, reconciler.Identifier) (*reconciler.Observation[any], error) {
+			return &reconciler.Observation[any]{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
 			dropCalled = true
 			return nil
 		},
@@ -411,6 +414,7 @@ func TestReconcile_Delete_OrphanPolicy(t *testing.T) {
 	db.Finalizers = []string{"snowplane.test/database"}
 	db.Spec.DeletionPolicy = snowplanev1alpha1.DeletionPolicyOrphan
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	dropCalled := false
 	adapter := &mockAdapter{
@@ -425,21 +429,24 @@ func TestReconcile_Delete_OrphanPolicy(t *testing.T) {
 	assert.False(t, dropCalled, "Drop should NOT be called with Orphan policy")
 }
 
-func TestReconcile_Delete_TerminalDropError_DoesNotRequeue(t *testing.T) {
+func TestReconcile_Delete_TerminalDropError_RetriesPeriodically(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	adapter := &mockAdapter{
-		dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
+		observeFn: func(context.Context, any, reconciler.Identifier) (*reconciler.Observation[any], error) {
+			return &reconciler.Observation[any]{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
 			return snowflake.NewTerminalError(errors.New("insufficient privileges to drop"))
 		},
 	}
 	r := newTestReconciler(adapter, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-	_, err := r.Reconcile(context.Background(), reconcileReq())
-	// Terminal delete errors must NOT requeue — return nil error.
-	require.NoError(t, err, "terminal drop error should not requeue")
+	result, err := r.Reconcile(context.Background(), reconcileReq())
+	require.NoError(t, err)
+	require.Positive(t, result.RequeueAfter)
 
 	// Verify DeleteBlocked condition is set.
 	var fetched snowplanev1alpha1.Database
@@ -464,9 +471,12 @@ func TestReconcile_Delete_TransientDropError_Requeues(t *testing.T) {
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	adapter := &mockAdapter{
-		dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
+		observeFn: func(context.Context, any, reconciler.Identifier) (*reconciler.Observation[any], error) {
+			return &reconciler.Observation[any]{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
 			return errors.New("connection timeout")
 		},
 	}
@@ -487,6 +497,7 @@ func TestReconcile_Delete_AbandonOnDelete_SkipsDropAndRemovesFinalizer(t *testin
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	db.Annotations = map[string]string{
 		snowplanev1alpha1.AnnotationAbandonOnDelete: "true",
@@ -525,11 +536,14 @@ func TestReconcile_Delete_AbandonOnDelete_NotSet_DropsNormally(t *testing.T) {
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	// Annotation not set — should proceed with normal drop.
 	dropCalled := false
 	adapter := &mockAdapter{
-		dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
+		observeFn: func(context.Context, any, reconciler.Identifier) (*reconciler.Observation[any], error) {
+			return &reconciler.Observation[any]{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
 			dropCalled = true
 			return nil
 		},
@@ -545,9 +559,12 @@ func TestReconcile_Delete_TerminalDropError_EventContainsAbandonGuidance(t *test
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	adapter := &mockAdapter{
-		dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
+		observeFn: func(context.Context, any, reconciler.Identifier) (*reconciler.Observation[any], error) {
+			return &reconciler.Observation[any]{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
 			return snowflake.NewTerminalError(errors.New("insufficient privileges"))
 		},
 	}
@@ -578,6 +595,7 @@ func TestReconcile_ImmutableField_Terminal(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -707,6 +725,7 @@ func TestReconcile_DriftDetection_DetectOnlyPolicy(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	db.Spec.ManagementPolicies.DriftPolicy = snowplanev1alpha1.DriftPolicyDetectOnly
 	// Simulate spec-unchanged by pre-setting the hash.
@@ -742,6 +761,7 @@ func TestReconcile_ImmutableOnlyDrift_SkipsAlter(t *testing.T) {
 
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 
 	// Simulate spec-unchanged by pre-setting the hash.
@@ -782,6 +802,7 @@ func TestReconcile_MixedDrift_StillAlters(t *testing.T) {
 
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 
 	// Simulate spec-unchanged by pre-setting the hash.
@@ -891,21 +912,23 @@ func TestReconcile_ProviderConfigNotFound(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Tests: Delete with provider resolution failure (should still remove finalizer)
+// Tests: Delete with provider resolution failure (keep the managed claim)
 // ---------------------------------------------------------------------------
 
-func TestReconcile_Delete_ProviderNotFound_RemovesFinalizer(t *testing.T) {
+func TestReconcile_Delete_ProviderNotFound_RetainsFinalizer(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	// No ProviderConfig — forces resolution failure during deletion.
 	r := newTestReconciler(&mockAdapter{}, db)
 	_, err := r.Reconcile(context.Background(), reconcileReq())
-	// Reconciler should handle missing provider gracefully during deletion.
-	// It logs a warning and removes the finalizer to unblock deletion.
-	require.NoError(t, err)
+	require.Error(t, err)
+	require.NoError(t, r.Client.Get(t.Context(), reconcileReq().NamespacedName, db))
+	require.Contains(t, db.Finalizers, "snowplane.test/database")
+	require.Equal(t, snowplanev1alpha1.ReasonDeleteBlocked, conditions.Get(db, snowplanev1alpha1.TypeReady).Reason)
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +939,7 @@ func TestReconcile_ApplyObservation_Called(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -988,6 +1012,8 @@ func TestReconcile_CreateOrAlter_UpdateUsesCreate(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Spec.ManagementPolicies.CreateOrAlter = testutil.Ptr(true)
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	// Trigger spec change so alterOpts.HasChanges() is true.
 	db.Status.LastAppliedSpecHash = "old-hash"
@@ -1022,6 +1048,8 @@ func TestReconcile_CreateOrAlter_UnsupportedType_FallsBackToAlter(t *testing.T) 
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Spec.ManagementPolicies.CreateOrAlter = testutil.Ptr(true)
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	db.Status.LastAppliedSpecHash = "old-hash"
 
@@ -1053,6 +1081,7 @@ func TestReconcile_BuildAlterOptionsError_Terminal(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -1075,6 +1104,7 @@ func TestReconcile_AlterError_Terminal(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -1096,6 +1126,7 @@ func TestReconcile_AlterError_Recoverable(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -1139,70 +1170,6 @@ func TestReconcile_PostCreateObserve_NotExists(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Tests: Ownership drift condition (F16)
-// ---------------------------------------------------------------------------
-
-func TestReconcile_Create_OwnershipConflict_BlocksCreate(t *testing.T) {
-	t.Parallel()
-
-	// Create two Database CRs targeting the same Snowflake FQN ("test-id").
-	// The first should stamp the label; the second should detect the conflict
-	// during its create path.
-	db1 := newTestDB()
-	db1.Name = "db-owner"
-	db1.UID = "uid-owner"
-	db1.Finalizers = []string{"snowplane.test/database"}
-	// Pre-stamp the ownership label as if db1 already went through create.
-	fqn := "test-id"
-	hash := reconciler.ComputeExternalNameHash(fqn)
-	db1.Labels = map[string]string{
-		snowplanev1alpha1.LabelExternalNameHash: hash,
-	}
-
-	db2 := newTestDB()
-	db2.Name = "db-duplicate"
-	db2.UID = "uid-duplicate"
-
-	adapter := &mockAdapter{
-		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
-			return &reconciler.Observation[any]{Exists: false}, nil // not found → create path
-		},
-	}
-
-	recorder := record.NewFakeRecorder(100)
-	r := newTestReconciler(adapter, db1, db2, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-	r.Recorder = recorder
-
-	// First reconcile: adds finalizer.
-	_, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: client.ObjectKeyFromObject(db2),
-	})
-	require.NoError(t, err)
-
-	// Second reconcile: create path detects ownership conflict.
-	_, err = r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: client.ObjectKeyFromObject(db2),
-	})
-	// Should not return error — conflict is terminal.
-	require.NoError(t, err)
-
-	// Verify ConflictDetected event was emitted.
-	found := false
-
-	close(recorder.Events)
-
-	for event := range recorder.Events {
-		if strings.Contains(event, snowplanev1alpha1.ReasonConflictDetected) {
-			found = true
-
-			break
-		}
-	}
-
-	assert.True(t, found, "should emit ConflictDetected event when another CR owns the same Snowflake resource")
-}
-
-// ---------------------------------------------------------------------------
 // Tests: Terminal create error classification (F17)
 // ---------------------------------------------------------------------------
 
@@ -1235,9 +1202,12 @@ func TestReconcile_Delete_DropError_ReturnsError(t *testing.T) {
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	adapter := &mockAdapter{
-		dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
+		observeFn: func(context.Context, any, reconciler.Identifier) (*reconciler.Observation[any], error) {
+			return &reconciler.Observation[any]{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
 			return errors.New("permission denied")
 		},
 	}
@@ -1255,6 +1225,7 @@ func TestWithRequeueInterval_UsedInResult(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -1405,6 +1376,7 @@ func TestReconcile_Adoption_SecondReconcile_SkipsAdoptionCheck(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1 // Already reconciled.
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -1582,50 +1554,16 @@ func TestShouldSkipImmutableValidation_ForceNewFalse(t *testing.T) {
 		"should not skip when ForceNew is explicitly false")
 }
 
-// ---------------------------------------------------------------------------
-// Tests: isCreateOrAlterUnsupported table-driven
-// ---------------------------------------------------------------------------
-
-func TestIsCreateOrAlterUnsupported(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		err      error
-		expected bool
-	}{
-		{"nil error", nil, false},
-		{"generic error", errors.New("connection reset"), false},
-		{"permission denied", errors.New("insufficient privileges"), false},
-		{"unsupported keyword", errors.New("SQL compilation error: UNSUPPORTED feature"), true},
-		{"unexpected OR", errors.New("SQL compilation error: unexpected 'OR'"), true},
-		{"syntax error no longer matches", errors.New("SQL compilation error: syntax error"), false},
-		{"structured error code 2032", &gosnowflake.SnowflakeError{Number: snowflake.ErrCodeCreateOrAlterUnsupported}, true},
-		{"error code 002032 no longer matches", errors.New("002032 (42601): SQL compilation error"), false},
-		{"case insensitive unsupported", errors.New("unsupported statement type"), true},
-		{"case insensitive syntax", errors.New("Syntax Error near 'CREATE'"), false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.expected, reconciler.IsCreateOrAlterUnsupported(tt.err))
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Tests: CREATE OR ALTER fallback to ALTER on syntax error
-// ---------------------------------------------------------------------------
-
-func TestReconcile_CreateOrAlter_SyntaxError_FallsBackToAlter(t *testing.T) {
+func TestFailedFullDefinitionStops(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Spec.ManagementPolicies.CreateOrAlter = testutil.Ptr(true)
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	db.Status.LastAppliedSpecHash = "old-hash"
 
-	createCalled := false
+	attempts := 0
 	alterCalled := false
 	adapter := &mockAdapter{
 		supportsCreateOrAlter: true,
@@ -1636,8 +1574,8 @@ func TestReconcile_CreateOrAlter_SyntaxError_FallsBackToAlter(t *testing.T) {
 			return &mockAlterOpts{hasChanges: true}, nil
 		},
 		createFn: func(_ context.Context, _ any, _ *snowplanev1alpha1.Database, _ reconciler.Identifier) error {
-			createCalled = true
-			return errors.New("SQL compilation error: unexpected 'OR' near position 7")
+			attempts++
+			return errors.New("unsupported operation, partial changes possible")
 		},
 		alterFn: func(_ context.Context, _ any, _ reconciler.AlterOptions) error {
 			alterCalled = true
@@ -1645,22 +1583,12 @@ func TestReconcile_CreateOrAlter_SyntaxError_FallsBackToAlter(t *testing.T) {
 		},
 	}
 	r := newTestReconciler(adapter, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-	result, err := r.Reconcile(context.Background(), reconcileReq())
+	_, err := r.Reconcile(t.Context(), reconcileReq())
+	require.Error(t, err)
+	_, err = r.Reconcile(t.Context(), reconcileReq())
 	require.NoError(t, err)
-	assert.True(t, createCalled, "CREATE OR ALTER should be attempted first")
-	assert.True(t, alterCalled, "should fall back to ALTER after syntax error")
-	assert.True(t, result.RequeueAfter > 0, "should requeue after successful fallback")
-
-	// Verify the fallback warning event was emitted.
-	rec := r.Recorder.(*record.FakeRecorder)
-	events := testutil.DrainEvents(rec)
-	var foundFallback bool
-	for _, e := range events {
-		if strings.Contains(e, snowplanev1alpha1.ReasonCreateOrAlterFallback) {
-			foundFallback = true
-		}
-	}
-	assert.True(t, foundFallback, "should emit CreateOrAlterFallback warning event")
+	require.Equal(t, 1, attempts)
+	require.False(t, alterCalled, "a driver message cannot authorize a second mutation")
 }
 
 // ---------------------------------------------------------------------------
@@ -1672,9 +1600,9 @@ func TestReconcile_PostCrashCreate_Recovery(t *testing.T) {
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	db.Status.ObservedGeneration = 0 // Never successfully reconciled.
-	db.Annotations = map[string]string{
-		snowplanev1alpha1.AnnotationCreationInitiated: "true",
-	}
+	db.Status.Binding = managedBinding()
+	db.Status.Binding.AttemptGeneration = db.Generation
+	db.Status.Binding.Phase = snowplanev1alpha1.BindingCreated
 
 	adapter := &mockAdapter{
 		observeFn: func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
@@ -1702,9 +1630,8 @@ func TestReconcile_PostCrashCreate_Recovery(t *testing.T) {
 	assert.Equal(t, metav1.ConditionTrue, ready.Status)
 	assert.Contains(t, ready.Message, "recovered")
 
-	// Creation-initiated annotation should be cleared.
-	assert.Empty(t, fetched.Annotations[snowplanev1alpha1.AnnotationCreationInitiated],
-		"creation-initiated annotation should be cleared after recovery")
+	require.NotNil(t, fetched.Status.Binding)
+	assert.Equal(t, snowplanev1alpha1.BindingManaged, fetched.Status.Binding.Phase)
 
 	// LastReconcileTime must be set after post-crash recovery.
 	assert.NotNil(t, fetched.Status.LastReconcileTime, "lastReconcileTime must be set after post-crash recovery")
@@ -1715,9 +1642,9 @@ func TestReconcile_PostCrashCreate_WithLateInit(t *testing.T) {
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	db.Status.ObservedGeneration = 0 // Never successfully reconciled.
-	db.Annotations = map[string]string{
-		snowplanev1alpha1.AnnotationCreationInitiated: "true",
-	}
+	db.Status.Binding = managedBinding()
+	db.Status.Binding.AttemptGeneration = db.Generation
+	db.Status.Binding.Phase = snowplanev1alpha1.BindingCreated
 
 	adapter := &mockLateInitAdapter{
 		mockAdapter: mockAdapter{
@@ -1752,6 +1679,7 @@ func TestReconcile_Delete_OrphanPolicy_ConditionsAndEvents(t *testing.T) {
 	db.Finalizers = []string{"snowplane.test/database"}
 	db.Spec.DeletionPolicy = snowplanev1alpha1.DeletionPolicyOrphan
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 
 	dropCalled := false
@@ -1792,6 +1720,7 @@ func TestReconcile_ForceNew_EmitsWarningEvent(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	db.Annotations = map[string]string{
 		snowplanev1alpha1.AnnotationForceNew: "true",
@@ -1827,10 +1756,13 @@ func TestReconcile_Delete_TerminalDropError_SetsConditions(t *testing.T) {
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 
 	adapter := &mockAdapter{
-		dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
+		observeFn: func(context.Context, any, reconciler.Identifier) (*reconciler.Observation[any], error) {
+			return &reconciler.Observation[any]{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
 			return snowflake.NewTerminalError(errors.New("dependent object constraint"))
 		},
 	}
@@ -1854,10 +1786,13 @@ func TestReconcile_Delete_DropError_SetsSyncedCondition(t *testing.T) {
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
 	now := metav1.Now()
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 
 	adapter := &mockAdapter{
-		dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
+		observeFn: func(context.Context, any, reconciler.Identifier) (*reconciler.Observation[any], error) {
+			return &reconciler.Observation[any]{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ any, _ reconciler.Identifier) error {
 			return errors.New("transient connection error")
 		},
 	}
@@ -1880,6 +1815,7 @@ func TestReconcile_Update_HashError_ReturnsNil(t *testing.T) {
 	t.Parallel()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	// Set a different hash so the reconciler thinks spec changed.
 	db.Status.LastAppliedSpecHash = "stale-hash"
@@ -2079,6 +2015,7 @@ func TestReconcile_ObserveOnly_ResourceExists_PopulatesStatusWithoutAlter(t *tes
 
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	observeOnly := true
 	db.Spec.ManagementPolicies.ObserveOnly = &observeOnly
@@ -2164,6 +2101,7 @@ func TestReconcile_ObserveOnly_Delete_RemovesFinalizerWithoutDrop(t *testing.T) 
 	now := metav1.Now()
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.DeletionTimestamp = &now
 	observeOnly := true
 	db.Spec.ManagementPolicies.ObserveOnly = &observeOnly
@@ -2197,126 +2135,6 @@ func TestReconcile_ObserveOnly_Delete_RemovesFinalizerWithoutDrop(t *testing.T) 
 	}
 
 	assert.True(t, found, "should emit ObserveOnly event on delete")
-}
-
-// ---------------------------------------------------------------------------
-// Tests: Cascade DROP (force-destroy annotation)
-// ---------------------------------------------------------------------------
-
-// mockCascadeAdapter embeds mockAdapter and implements CascadeDropper + CascadeDropSupporter.
-type mockCascadeAdapter struct {
-	mockAdapter
-	cascadeDropFn      func(ctx context.Context, svc any, id reconciler.Identifier) error
-	supportsCascade    bool
-	cascadeDropCalled  int
-	standardDropCalled int
-}
-
-func (m *mockCascadeAdapter) DropCascade(ctx context.Context, svc any, id reconciler.Identifier) error {
-	m.cascadeDropCalled++
-
-	if m.cascadeDropFn != nil {
-		return m.cascadeDropFn(ctx, svc, id)
-	}
-
-	return nil
-}
-
-func (m *mockCascadeAdapter) SupportsCascadeDrop() bool {
-	return m.supportsCascade
-}
-
-func (m *mockCascadeAdapter) Drop(ctx context.Context, svc any, id reconciler.Identifier) error {
-	m.standardDropCalled++
-
-	if m.dropFn != nil {
-		return m.dropFn(ctx, svc, id)
-	}
-
-	return nil
-}
-
-var _ reconciler.CascadeDropper[*snowplanev1alpha1.Database, any] = (*mockCascadeAdapter)(nil)
-var _ reconciler.CascadeDropSupporter = (*mockCascadeAdapter)(nil)
-
-func TestReconcile_Delete_ForceDestroy_CascadeSupported_UsesDropCascade(t *testing.T) {
-	t.Parallel()
-
-	now := metav1.Now()
-	db := newTestDB()
-	db.Finalizers = []string{"snowplane.test/database"}
-	db.DeletionTimestamp = &now
-	db.Annotations = map[string]string{
-		snowplanev1alpha1.AnnotationForceDestroy: "true",
-	}
-
-	adapter := &mockCascadeAdapter{
-		supportsCascade: true,
-	}
-	adapter.observeFn = func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
-		return &reconciler.Observation[any]{Exists: true}, nil
-	}
-
-	r := newTestReconciler(&adapter.mockAdapter, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-	// Swap the adapter to the cascade one.
-	r.Adapter = adapter
-
-	_, err := r.Reconcile(context.Background(), reconcileReq())
-	require.NoError(t, err)
-	assert.Equal(t, 1, adapter.cascadeDropCalled, "DropCascade should be called")
-	assert.Equal(t, 0, adapter.standardDropCalled, "standard Drop should NOT be called")
-}
-
-func TestReconcile_Delete_ForceDestroy_CascadeUnsupported_FallsBackToStandardDrop(t *testing.T) {
-	t.Parallel()
-
-	now := metav1.Now()
-	db := newTestDB()
-	db.Finalizers = []string{"snowplane.test/database"}
-	db.DeletionTimestamp = &now
-	db.Annotations = map[string]string{
-		snowplanev1alpha1.AnnotationForceDestroy: "true",
-	}
-
-	adapter := &mockCascadeAdapter{
-		supportsCascade: false,
-	}
-	adapter.observeFn = func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
-		return &reconciler.Observation[any]{Exists: true}, nil
-	}
-
-	r := newTestReconciler(&adapter.mockAdapter, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-	r.Adapter = adapter
-
-	_, err := r.Reconcile(context.Background(), reconcileReq())
-	require.NoError(t, err)
-	assert.Equal(t, 0, adapter.cascadeDropCalled, "DropCascade should NOT be called when unsupported")
-	assert.Equal(t, 1, adapter.standardDropCalled, "standard Drop should be called as fallback")
-}
-
-func TestReconcile_Delete_NoForceDestroy_UsesStandardDrop(t *testing.T) {
-	t.Parallel()
-
-	now := metav1.Now()
-	db := newTestDB()
-	db.Finalizers = []string{"snowplane.test/database"}
-	db.DeletionTimestamp = &now
-	// No force-destroy annotation.
-
-	adapter := &mockCascadeAdapter{
-		supportsCascade: true,
-	}
-	adapter.observeFn = func(_ context.Context, _ any, _ reconciler.Identifier) (*reconciler.Observation[any], error) {
-		return &reconciler.Observation[any]{Exists: true}, nil
-	}
-
-	r := newTestReconciler(&adapter.mockAdapter, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-	r.Adapter = adapter
-
-	_, err := r.Reconcile(context.Background(), reconcileReq())
-	require.NoError(t, err)
-	assert.Equal(t, 0, adapter.cascadeDropCalled, "DropCascade should NOT be called without force-destroy")
-	assert.Equal(t, 1, adapter.standardDropCalled, "standard Drop should be called")
 }
 
 // ---------------------------------------------------------------------------
@@ -2378,6 +2196,7 @@ func TestReconcile_ObserveOnly_ResourceExists_SetsConditions(t *testing.T) {
 
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 	observeOnly := true
 	db.Spec.ManagementPolicies.ObserveOnly = &observeOnly
@@ -2414,6 +2233,7 @@ func TestReconcile_BuildAlterOptions_ReturnsNil_NoChanges(t *testing.T) {
 
 	db := newTestDB()
 	db.Finalizers = []string{"snowplane.test/database"}
+	db.Status.Binding = managedBinding()
 	db.Status.ObservedGeneration = 1
 
 	hash, err := db.ComputeSpecHash()

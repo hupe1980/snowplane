@@ -116,7 +116,7 @@ func TestSchema_CreateWithDatabaseRef(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Schema
 
-		return k8sClient.Get(ctx, schemaKey, &obj) != nil
+		return isDeleted(schemaKey, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	dbMockSvc.SetDrop(func(_ context.Context, _ snowflake.AccountObjectIdentifier) error { return nil })
@@ -128,7 +128,7 @@ func TestSchema_CreateWithDatabaseRef(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, dbKey, &obj) != nil
+		return isDeleted(dbKey, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -173,11 +173,11 @@ func TestSchema_WaitForDatabaseReady(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Schema
 
-		return k8sClient.Get(ctx, schemaKey, &obj) != nil
+		return isDeleted(schemaKey, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
-func TestSchema_UpdateTriggersAlter(t *testing.T) {
+func TestSchema_UpdateVerifiedFields(t *testing.T) {
 	resetMocks()
 
 	dbName := "schema-alter-parent-db"
@@ -233,15 +233,18 @@ func TestSchema_UpdateTriggersAlter(t *testing.T) {
 
 		return &snowflake.SchemaObservation{Exists: false}, nil
 	})
-
-	// Schema supports CREATE OR ALTER, so updates go through the Create
-	// mock (CREATE OR ALTER) rather than the Alter mock.
 	schemaMockSvc.SetCreate(func(_ context.Context, opts snowflake.CreateSchemaOptions) error {
 		schemaCreated.Store(true)
 		if opts.Comment != nil {
 			curComment.Store(*opts.Comment)
 		}
 
+		return nil
+	})
+	schemaMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterSchemaOptions) error {
+		if opts.Comment != nil {
+			curComment.Store(*opts.Comment)
+		}
 		return nil
 	})
 
@@ -265,9 +268,6 @@ func TestSchema_UpdateTriggersAlter(t *testing.T) {
 	newComment := "schema updated comment"
 	current.Spec.Comment = &newComment
 	require.NoError(t, k8sClient.Update(ctx, &current))
-
-	// CREATE OR ALTER is the default for Schema, so the Create mock
-	// handles the update. Verify the status reflects the new comment.
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Schema
 		if err := k8sClient.Get(ctx, schemaKey, &obj); err != nil {
@@ -286,7 +286,7 @@ func TestSchema_UpdateTriggersAlter(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Schema
 
-		return k8sClient.Get(ctx, schemaKey, &obj) != nil
+		return isDeleted(schemaKey, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	var dbCurrent snowplanev1alpha1.Database
@@ -296,7 +296,7 @@ func TestSchema_UpdateTriggersAlter(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, dbKey, &obj) != nil
+		return isDeleted(dbKey, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -380,7 +380,7 @@ func TestSchema_DeleteWithDatabaseGone(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Database
 
-		return k8sClient.Get(ctx, dbKey, &obj) != nil
+		return isDeleted(dbKey, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	var schemaDropped atomic.Bool
@@ -398,10 +398,10 @@ func TestSchema_DeleteWithDatabaseGone(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Schema
 
-		return k8sClient.Get(ctx, schemaKey, &obj) != nil
+		return isDeleted(schemaKey, &obj)
 	}, defaultTimeout, defaultInterval, "schema should be deleted even with parent database gone")
 
-	assert.True(t, schemaDropped.Load(), "Snowflake DROP should be called with cached database name")
+	assert.False(t, schemaDropped.Load(), "Schema deletion must retain its target after losing its parent")
 }
 
 func TestSchema_ImmutableDatabaseRef(t *testing.T) {
@@ -518,7 +518,7 @@ func TestSchema_ImmutableDatabaseRef(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Schema
 
-		return k8sClient.Get(ctx, schemaKey, &obj) != nil
+		return isDeleted(schemaKey, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	for _, key := range []types.NamespacedName{db1Key, db2Key} {
@@ -531,7 +531,7 @@ func TestSchema_ImmutableDatabaseRef(t *testing.T) {
 		require.Eventually(t, func() bool {
 			var obj snowplanev1alpha1.Database
 
-			return k8sClient.Get(ctx, k, &obj) != nil
+			return isDeleted(k, &obj)
 		}, defaultTimeout, defaultInterval)
 	}
 }

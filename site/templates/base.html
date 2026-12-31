@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% set root = get_section(path="_index.md") %}
+  {% set title = root.title %}
+  {% set description = config.description %}
+  {% set canonical = root.permalink %}
+  {% if page %}
+    {% set title = page.title ~ " | Snowplane docs" %}
+    {% if page.extra.group == "API reference" %}{% set title = page.title ~ " API | Snowplane" %}{% endif %}
+    {% set description = page.description %}
+    {% set canonical = page.permalink %}
+  {% endif %}
+  <title>{% block title %}{{ title }}{% endblock title %}</title>
+  <meta name="description" content="{{ description }}">
+  {% block indexing %}
+  <link rel="canonical" href="{{ canonical | safe }}">
+  <meta property="og:url" content="{{ canonical | safe }}">
+  <meta property="og:type" content="{% if page %}article{% else %}website{% endif %}">
+  <meta property="og:site_name" content="{{ config.title }}">
+  <meta property="og:title" content="{{ title }}">
+  <meta property="og:description" content="{{ description }}">
+  <meta property="og:image" content="{{ get_url(path='social.png') | safe }}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Snowplane, a Kubernetes operator for Snowflake">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {"@context":"https://schema.org","@type":"{% if page %}TechArticle{% else %}SoftwareApplication{% endif %}",
+  "name":{% if page %}{{ page.title | json_encode | safe }}{% else %}"Snowplane"{% endif %},"url":{{ canonical | json_encode | safe }},
+  "description":{{ description | json_encode | safe }},
+  "image":{{ get_url(path="social.png") | json_encode | safe }},
+  {% if page %}"headline":{{ page.title | json_encode | safe }},"isPartOf":{"@type":"WebSite","name":"Snowplane","url":"{{ config.base_url | safe }}/"},
+  {% else %}"applicationCategory":"DeveloperApplication","operatingSystem":"Kubernetes","license":"{{ config.extra.repo | safe }}/blob/main/LICENSE",
+  "isAccessibleForFree":true,"sameAs":"{{ config.extra.repo | safe }}","installUrl":"{{ get_url(path='@/helm-chart.md') | safe }}",{% endif %}
+  "inLanguage":"en","author":{"@type":"Organization","name":"Snowplane contributors","url":"{{ config.extra.repo | safe }}"}}
+  </script>
+  {% endblock indexing %}
+  <link rel="icon" type="image/svg+xml" href="{{ get_url(path='mark.svg') | safe }}">
+  <link rel="preload" href="{{ get_url(path='fonts/geist.woff2') | safe }}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{ get_url(path='site.css', cachebust=true) | safe }}">
+  <script defer src="{{ get_url(path='site.js', cachebust=true) | safe }}"></script>
+</head>
+<body data-search="{{ get_url(path='search_index.en.json') | safe }}">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar"><div class="top-inner">
+  {% include "brand.html" %}
+  <nav class="primary" aria-label="Main">{% include "links.html" %}</nav>
+  <div class="actions">
+    <button id="open-search" aria-label="Search documentation" aria-haspopup="dialog">{% include "search.html" %}<span>Search docs</span><kbd>/</kbd></button>
+    <a class="source" href="{{ config.extra.repo | safe }}" aria-label="Snowplane on GitHub">
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 .7a11.5 11.5 0 0 0-3.63 22.41c.58.1.79-.25.79-.56v-2.14c-3.21.7-3.89-1.36-3.89-1.36-.52-1.34-1.28-1.69-1.28-1.69-1.04-.72.08-.71.08-.71 1.15.08 1.76 1.18 1.76 1.18 1.02 1.76 2.68 1.25 3.34.95.1-.74.4-1.25.73-1.54-2.56-.29-5.26-1.28-5.26-5.68 0-1.26.45-2.29 1.18-3.09-.12-.29-.51-1.46.12-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.24 2.76.12 3.05.74.8 1.18 1.83 1.18 3.09 0 4.41-2.7 5.38-5.27 5.67.42.36.78 1.06.78 2.14v3.18c0 .31.21.67.79.56A11.5 11.5 0 0 0 12 .7Z"/></svg>
+      <span>GitHub</span><svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5" aria-hidden="true"><path d="M3 13 13 3M5 3h8v8"/></svg>
+    </a>
+    <button id="menu" aria-label="Navigation" aria-expanded="false" aria-controls="sidebar"><svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+  </div>
+</div></header>
+{% block main %}{% endblock main %}
+<footer><div class="wrap">{% include "brand.html" %}<span>Apache 2.0</span><a href="{{ get_url(path='@/contributing.md') | safe }}">Contribute</a><a href="{{ config.extra.repo | safe }}/issues">Report an issue</a></div></footer>
+<dialog id="search" aria-label="Documentation search">
+  <form method="dialog">{% include "search.html" %}<input type="search" autocomplete="off" placeholder="Find a guide, resource or field" aria-label="Search documentation" id="query"><button aria-label="Close search">Esc</button></form>
+  <p id="count" role="status"></p><div id="results"></div>
+</dialog>
+</body></html>

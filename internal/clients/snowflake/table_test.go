@@ -24,7 +24,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 					{Name: "NAME", Type: "VARCHAR(256)"},
 				},
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."SCHEMA"."USERS" ("ID" NUMBER(38,0), "NAME" VARCHAR(256))`,
+			expected: `CREATE TABLE "DB"."SCHEMA"."USERS" ("ID" NUMBER(38,0), "NAME" VARCHAR(256))`,
 		},
 		{
 			name: "transient table with options",
@@ -39,7 +39,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 				ChangeTracking:          ptr(true),
 				Comment:                 ptr("events table"),
 			},
-			expected: `CREATE TRANSIENT TABLE IF NOT EXISTS "DB"."SCHEMA"."EVENTS" ("ID" NUMBER, "TS" TIMESTAMP_NTZ) DATA_RETENTION_TIME_IN_DAYS = 1 CHANGE_TRACKING = TRUE COMMENT = 'events table'`,
+			expected: `CREATE TRANSIENT TABLE "DB"."SCHEMA"."EVENTS" ("ID" NUMBER, "TS" TIMESTAMP_NTZ) DATA_RETENTION_TIME_IN_DAYS = 1 CHANGE_TRACKING = TRUE COMMENT = 'events table'`,
 		},
 		{
 			name: "table with not null and default",
@@ -50,7 +50,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 					{Name: "STATUS", Type: "VARCHAR", Default: ptr("'ACTIVE'"), Comment: ptr("status col")},
 				},
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."S"."T" ("ID" NUMBER NOT NULL, "STATUS" VARCHAR DEFAULT 'ACTIVE' COMMENT 'status col')`,
+			expected: `CREATE TABLE "DB"."S"."T" ("ID" NUMBER NOT NULL, "STATUS" VARCHAR DEFAULT 'ACTIVE' COMMENT 'status col')`,
 		},
 		{
 			name: "table with cluster by",
@@ -62,7 +62,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 				},
 				ClusterBy: []string{"DATE_COL", "ID"},
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."S"."T" ("DATE_COL" DATE, "ID" NUMBER) CLUSTER BY ("DATE_COL", "ID")`,
+			expected: `CREATE TABLE "DB"."S"."T" ("DATE_COL" DATE, "ID" NUMBER) CLUSTER BY ("DATE_COL", "ID")`,
 		},
 		{
 			name: "table with schema evolution",
@@ -73,7 +73,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 				},
 				EnableSchemaEvolution: ptr(true),
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."S"."T" ("V" VARIANT) ENABLE_SCHEMA_EVOLUTION = TRUE`,
+			expected: `CREATE TABLE "DB"."S"."T" ("V" VARIANT) ENABLE_SCHEMA_EVOLUTION = TRUE`,
 		},
 		{
 			name: "table with expression cluster by",
@@ -85,7 +85,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 				},
 				ClusterBy: []string{"TO_DATE(CREATED_AT)", "ID"},
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."S"."T" ("CREATED_AT" TIMESTAMP_NTZ, "ID" NUMBER) CLUSTER BY (TO_DATE(CREATED_AT), "ID")`,
+			expected: `CREATE TABLE "DB"."S"."T" ("CREATED_AT" TIMESTAMP_NTZ, "ID" NUMBER) CLUSTER BY (TO_DATE(CREATED_AT), "ID")`,
 		},
 		{
 			name: "table with primary key constraint",
@@ -99,7 +99,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 					{Name: "pk_orders", Type: "PRIMARY KEY", Columns: []string{"ID"}},
 				},
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."S"."ORDERS" ("ID" NUMBER(38,0) NOT NULL, "AMOUNT" NUMBER(10,2), CONSTRAINT "pk_orders" PRIMARY KEY ("ID"))`,
+			expected: `CREATE TABLE "DB"."S"."ORDERS" ("ID" NUMBER(38,0) NOT NULL, "AMOUNT" NUMBER(10,2), CONSTRAINT "pk_orders" PRIMARY KEY ("ID"))`,
 		},
 		{
 			name: "table with unique constraint",
@@ -113,7 +113,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 					{Type: "UNIQUE", Columns: []string{"EMAIL"}},
 				},
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."S"."USERS" ("ID" NUMBER, "EMAIL" VARCHAR(256), UNIQUE ("EMAIL"))`,
+			expected: `CREATE TABLE "DB"."S"."USERS" ("ID" NUMBER, "EMAIL" VARCHAR(256), UNIQUE ("EMAIL"))`,
 		},
 		{
 			name: "table with foreign key constraint",
@@ -133,7 +133,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 					},
 				},
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."S"."ORDER_ITEMS" ("ID" NUMBER, "ORDER_ID" NUMBER, CONSTRAINT "fk_order" FOREIGN KEY ("ORDER_ID") REFERENCES "DB"."S"."ORDERS" ("ID"))`,
+			expected: `CREATE TABLE "DB"."S"."ORDER_ITEMS" ("ID" NUMBER, "ORDER_ID" NUMBER, CONSTRAINT "fk_order" FOREIGN KEY ("ORDER_ID") REFERENCES "DB"."S"."ORDERS" ("ID"))`,
 		},
 		{
 			name: "table with multiple constraints",
@@ -150,7 +150,7 @@ func TestBuildCreateTableSQL(t *testing.T) {
 					{Name: "fk_ref", Type: "FOREIGN KEY", Columns: []string{"REF_ID"}, ForeignKeyTable: "DB.S.OTHER", ForeignKeyColumns: []string{"ID"}},
 				},
 			},
-			expected: `CREATE TABLE IF NOT EXISTS "DB"."S"."T" ("ID" NUMBER NOT NULL, "CODE" VARCHAR(10), "REF_ID" NUMBER, CONSTRAINT "pk_t" PRIMARY KEY ("ID"), CONSTRAINT "uq_code" UNIQUE ("CODE"), CONSTRAINT "fk_ref" FOREIGN KEY ("REF_ID") REFERENCES "DB"."S"."OTHER" ("ID"))`,
+			expected: `CREATE TABLE "DB"."S"."T" ("ID" NUMBER NOT NULL, "CODE" VARCHAR(10), "REF_ID" NUMBER, CONSTRAINT "pk_t" PRIMARY KEY ("ID"), CONSTRAINT "uq_code" UNIQUE ("CODE"), CONSTRAINT "fk_ref" FOREIGN KEY ("REF_ID") REFERENCES "DB"."S"."OTHER" ("ID"))`,
 		},
 	}
 

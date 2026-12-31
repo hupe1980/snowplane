@@ -1,0 +1,16 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: StorageIntegrationAWS
+metadata:
+  name: orders-storage-integration-aws
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_S3
+  storageAWSRoleARN: arn:aws:iam::123456789012:role/orders-read
+  storageAllowedLocations:
+  - s3://example-orders/inbound/
+  enabled: false

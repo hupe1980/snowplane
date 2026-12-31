@@ -27,8 +27,7 @@ func TestGitRepository_CreateLifecycle(t *testing.T) {
 	repoK8s := "gitrepo-create-test"
 	sfRepo := "GITREPO_CREATE_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var created atomic.Bool
 
@@ -89,7 +88,7 @@ func TestGitRepository_CreateLifecycle(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.GitRepository
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval, "git repository should be cleaned up")
 }
 
@@ -103,8 +102,7 @@ func TestGitRepository_DeleteWithOrphanPolicy(t *testing.T) {
 	repoK8s := "gitrepo-orphan-test"
 	sfRepo := "GITREPO_ORPHAN_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var (
 		created atomic.Bool
@@ -150,7 +148,7 @@ func TestGitRepository_DeleteWithOrphanPolicy(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.GitRepository
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
@@ -166,8 +164,7 @@ func TestGitRepository_UpdateComment(t *testing.T) {
 	repoK8s := "gitrepo-alter-test"
 	sfRepo := "GITREPO_ALTER_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var (
 		created    atomic.Bool
@@ -253,6 +250,6 @@ func TestGitRepository_UpdateComment(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.GitRepository
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }

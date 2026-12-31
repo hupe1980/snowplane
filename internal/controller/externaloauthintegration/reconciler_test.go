@@ -230,6 +230,7 @@ func TestReconcile_Alter(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myobj", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -253,7 +254,9 @@ func TestReconcile_Delete(t *testing.T) {
 
 	dropCalled := false
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.ExternalOAuthIntegrationObservation, error) {
+			return &snowflake.ExternalOAuthIntegrationObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "MY_OAUTH", name.Name())
 			return nil
@@ -262,6 +265,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myobj", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

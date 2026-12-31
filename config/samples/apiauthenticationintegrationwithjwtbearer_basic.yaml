@@ -1,0 +1,20 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: APIAuthenticationIntegrationWithJWTBearer
+metadata:
+  name: orders-apiauthentication-integration-with-jwtbearer
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_APIAUTHENTICATION_INTEGRATION_WITH_JWTBEARER
+  enabled: false
+  oauthClientId: orders-client
+  oauthClientSecretRef:
+    name: orders-app
+    key: credential
+  oauthTokenEndpoint: https://auth.example.com/token
+  oauthAuthorizationEndpoint: https://auth.example.com/authorize
+  oauthAssertionIssuer: https://auth.example.com

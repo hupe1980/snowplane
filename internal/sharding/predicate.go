@@ -1,37 +1,24 @@
-// Package sharding provides a deterministic, hash-based event predicate for
-// horizontally partitioning CRD reconciliation across multiple controller
-// manager replicas.
-//
-// Each manager instance is assigned a (shardID, shardCount) tuple via CLI
-// flags. The predicate hashes the object's namespace + name to a shard index
-// and accepts the event only when the hash maps to this manager's shard.
-//
-// Key properties:
-//   - Deterministic: the same object always maps to the same shard.
-//   - Uniform: FNV-1a distributes objects evenly across shards.
-//   - Zero coordination: no leader election or external state is required.
-//   - Supports dynamic rescaling: changing shardCount re-balances objects on
-//     the next reconcile cycle (brief duplicate processing during rollout is
-//     harmless because reconciliation is idempotent).
+// Package sharding assigns each reconcile key to one manager at a fixed
+// shard count. Every shard watches dependencies, whose keys can differ
+// from the keys of the resources they enqueue.
 package sharding
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // Options configures the sharding predicate.
 type Options struct {
-	// ShardID is the zero-based index of this manager instance.
-	ShardID int
-
-	// ShardCount is the total number of manager shards.
-	// 1 means sharding is disabled (single instance).
-	ShardCount int
+	ShardID    int // zero-based
+	ShardCount int // one disables sharding
 }
 
 // Enabled returns true when horizontal sharding is active.
@@ -44,54 +31,77 @@ func (o Options) Validate() error {
 	if o.ShardCount < 1 {
 		return fmt.Errorf("shard-count must be >= 1, got %d", o.ShardCount)
 	}
-
 	if o.ShardID < 0 || o.ShardID >= o.ShardCount {
 		return fmt.Errorf("shard-id must be in [0, %d), got %d", o.ShardCount, o.ShardID)
 	}
-
 	return nil
 }
 
-// NewPredicate returns a predicate that accepts events only for objects whose
-// deterministic hash maps to the given shard.
-//
-// When shardCount <= 1, the predicate accepts all events (no-op pass-through).
+type partition struct {
+	predicate.Predicate
+	opts Options
+}
+
+// NewPredicate matches primary events and reconcile requests by the same key.
 func NewPredicate(opts Options) predicate.Predicate {
 	if !opts.Enabled() {
-		return predicate.Funcs{} // accept everything
+		return predicate.Funcs{}
 	}
-
-	owns := func(obj client.Object) bool {
-		return objectShard(obj, opts.ShardCount) == opts.ShardID
-	}
-
-	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool {
-			return owns(e.Object)
-		},
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			return owns(e.ObjectNew)
-		},
-		DeleteFunc: func(e event.DeleteEvent) bool {
-			return owns(e.Object)
-		},
-		GenericFunc: func(e event.GenericEvent) bool {
-			return owns(e.Object)
-		},
+	return partition{
+		Predicate: predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			return objectShard(obj, opts.ShardCount) == opts.ShardID
+		}),
+		opts: opts,
 	}
 }
 
-// objectShard deterministically maps an object to a shard index using FNV-1a
-// on "namespace/name". For cluster-scoped resources (empty namespace), the key
-// is just the name.
-func objectShard(obj client.Object, shardCount int) int {
-	key := obj.GetName()
-	if ns := obj.GetNamespace(); ns != "" {
-		key = ns + "/" + key
+// Primary adds the optional shard filter to the For watch only. Applying it
+// globally would discard dependency events on the shard that owns the child.
+func Primary(desired, shard predicate.Predicate) predicate.Predicate {
+	if shard == nil {
+		return desired
 	}
+	return predicate.And(desired, shard)
+}
 
+// OwnsRequest checks the mapped key, including requests from secondary watches.
+func OwnsRequest(shard predicate.Predicate, req reconcile.Request) bool {
+	if shard == nil {
+		return true
+	}
+	if p, ok := shard.(partition); ok {
+		return keyShard(req.Namespace, req.Name, p.opts.ShardCount) == p.opts.ShardID
+	}
+	return shard.Generic(event.GenericEvent{Object: &metav1.PartialObjectMetadata{
+		ObjectMeta: metav1.ObjectMeta{Namespace: req.Namespace, Name: req.Name},
+	}})
+}
+
+// ForRequests guards all paths into a reconciler, including arbitrary adapter
+// watches. Non-owners perform no object reads or external operations.
+func ForRequests(shard predicate.Predicate, next reconcile.Reconciler) reconcile.Reconciler {
+	if shard == nil {
+		return next
+	}
+	return reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+		if !OwnsRequest(shard, req) {
+			return reconcile.Result{}, nil
+		}
+		return next.Reconcile(ctx, req)
+	})
+}
+
+func objectShard(obj client.Object, count int) int {
+	return keyShard(obj.GetNamespace(), obj.GetName(), count)
+}
+
+func keyShard(namespace, name string, count int) int {
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(key)) // Write never errors for fnv
+	if namespace != "" {
+		_, _ = h.Write([]byte(namespace))
+		_, _ = h.Write([]byte("/"))
+	}
+	_, _ = h.Write([]byte(name))
 
-	return int(h.Sum32() % uint32(shardCount)) //nolint:gosec // intentional modulo
+	return int(uint64(h.Sum32()) % uint64(count)) //nolint:gosec // positive validated shard count
 }

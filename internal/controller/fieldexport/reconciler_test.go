@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +34,7 @@ func newFieldExport(name string, from snowplanev1alpha1.FieldExportSource, to sn
 	return &snowplanev1alpha1.FieldExport{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
+			UID:       types.UID(name),
 			Namespace: testNS,
 		},
 		Spec: snowplanev1alpha1.FieldExportSpec{
@@ -123,7 +123,7 @@ func TestReconcile_AddsFinalizer(t *testing.T) {
 		NamespacedName: types.NamespacedName{Name: "test-fe", Namespace: testNS},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, time.Second, result.RequeueAfter)
+	assert.Zero(t, result)
 
 	// Verify finalizer was added.
 	var updated snowplanev1alpha1.FieldExport
@@ -320,8 +320,10 @@ func TestReconcile_UpdatesExistingConfigMap(t *testing.T) {
 
 	existingCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "existing-cm",
-			Namespace: testNS,
+			Name:        "existing-cm",
+			Annotations: map[string]string{"snowplane.hupe1980.github.io/export-test-fe": "db-name"},
+			Labels:      map[string]string{"app.kubernetes.io/managed-by": "snowplane-fieldexport"},
+			Namespace:   testNS,
 		},
 		Data: map[string]string{
 			"other-key": "other-value",
@@ -362,8 +364,10 @@ func TestReconcile_NoopWhenValueUnchanged(t *testing.T) {
 
 	existingCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "noop-cm",
-			Namespace: testNS,
+			Name:        "noop-cm",
+			Annotations: map[string]string{"snowplane.hupe1980.github.io/export-test-fe": "db-name"},
+			Labels:      map[string]string{"app.kubernetes.io/managed-by": "snowplane-fieldexport"},
+			Namespace:   testNS,
 		},
 		Data: map[string]string{"db-name": "SAME_VALUE"},
 	}
@@ -392,6 +396,7 @@ func TestReconcile_Deletion_RemovesFinalizer(t *testing.T) {
 	fe := &snowplanev1alpha1.FieldExport{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "test-fe",
+			UID:               "test-fe",
 			Namespace:         testNS,
 			DeletionTimestamp: &now,
 			Finalizers:        []string{"snowplane.hupe1980.github.io/fieldexport"},
@@ -439,8 +444,9 @@ func TestReconcile_Deletion_CleansUpConfigMap(t *testing.T) {
 	// Pre-existing ConfigMap with the exported key and another key.
 	existingCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "target-cm",
-			Namespace: testNS,
+			Name:        "target-cm",
+			Annotations: map[string]string{"snowplane.hupe1980.github.io/export-test-fe": "db-name"},
+			Namespace:   testNS,
 			Labels: map[string]string{
 				"app.kubernetes.io/managed-by": "snowplane-fieldexport",
 			},
@@ -454,6 +460,7 @@ func TestReconcile_Deletion_CleansUpConfigMap(t *testing.T) {
 	fe := &snowplanev1alpha1.FieldExport{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "test-fe",
+			UID:               "test-fe",
 			Namespace:         testNS,
 			DeletionTimestamp: &now,
 			Finalizers:        []string{"snowplane.hupe1980.github.io/fieldexport"},
@@ -497,7 +504,11 @@ func TestReconcile_Deletion_DeletesEmptyManagedConfigMap(t *testing.T) {
 	// ConfigMap with only the exported key (should be deleted entirely).
 	existingCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "single-key-cm",
+			Name: "single-key-cm",
+			Annotations: map[string]string{
+				"snowplane.hupe1980.github.io/export-test-fe":      "db-name",
+				"snowplane.hupe1980.github.io/fieldexport-created": "true",
+			},
 			Namespace: testNS,
 			Labels: map[string]string{
 				"app.kubernetes.io/managed-by": "snowplane-fieldexport",
@@ -511,6 +522,7 @@ func TestReconcile_Deletion_DeletesEmptyManagedConfigMap(t *testing.T) {
 	fe := &snowplanev1alpha1.FieldExport{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "test-fe",
+			UID:               "test-fe",
 			Namespace:         testNS,
 			DeletionTimestamp: &now,
 			Finalizers:        []string{"snowplane.hupe1980.github.io/fieldexport"},
@@ -551,7 +563,11 @@ func TestReconcile_Deletion_CleansUpSecret(t *testing.T) {
 
 	existingSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "target-secret",
+			Name: "target-secret",
+			Annotations: map[string]string{
+				"snowplane.hupe1980.github.io/export-test-fe":      "db-name",
+				"snowplane.hupe1980.github.io/fieldexport-created": "true",
+			},
 			Namespace: testNS,
 			Labels: map[string]string{
 				"app.kubernetes.io/managed-by": "snowplane-fieldexport",
@@ -565,6 +581,7 @@ func TestReconcile_Deletion_CleansUpSecret(t *testing.T) {
 	fe := &snowplanev1alpha1.FieldExport{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              "test-fe",
+			UID:               "test-fe",
 			Namespace:         testNS,
 			DeletionTimestamp: &now,
 			Finalizers:        []string{"snowplane.hupe1980.github.io/fieldexport"},
@@ -647,8 +664,10 @@ func TestReconcile_ExportsToSecretUpdatesExisting(t *testing.T) {
 
 	existingSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "existing-secret",
-			Namespace: testNS,
+			Name:        "existing-secret",
+			Annotations: map[string]string{"snowplane.hupe1980.github.io/export-test-fe": "db-name"},
+			Labels:      map[string]string{"app.kubernetes.io/managed-by": "snowplane-fieldexport"},
+			Namespace:   testNS,
 		},
 		Data: map[string][]byte{
 			"other-key": []byte("keep-me"),
@@ -867,6 +886,7 @@ func TestReconcile_SameNamespaceSource(t *testing.T) {
 	fe := &snowplanev1alpha1.FieldExport{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       "same-ns-fe",
+			UID:        "same-ns-fe",
 			Namespace:  testNS,
 			Finalizers: []string{"snowplane.hupe1980.github.io/fieldexport"},
 		},
@@ -1337,7 +1357,21 @@ func TestReconcile_SensitivePath_Secret_Allowed(t *testing.T) {
 	var updated snowplanev1alpha1.FieldExport
 	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: "test-fe", Namespace: testNS}, &updated))
 
+	require.True(t, conditions.IsTrue(&updated, snowplanev1alpha1.TypeReady))
+	assert.Empty(t, updated.Status.LastExportedValueHash, "Secret exports must not disclose value fingerprints")
 	readyCond := conditions.Get(&updated, snowplanev1alpha1.TypeReady)
 	require.NotNil(t, readyCond)
 	assert.NotEqual(t, snowplanev1alpha1.ReasonSensitiveFieldGuard, readyCond.Reason)
+}
+
+func TestExtractFieldValueRejectsInvalidPathsWithoutLeakingValues(t *testing.T) {
+	t.Parallel()
+	obj := map[string]any{"status": map[string]any{"credential": "private-value"}}
+	for _, path := range []string{".status", ".status.", ".status..credential", ".status.credential.extra"} {
+		value, found, err := fieldexport.ExtractFieldValue(obj, path)
+		require.Error(t, err, path)
+		assert.NotContains(t, err.Error(), "private-value")
+		assert.False(t, found)
+		assert.Nil(t, value)
+	}
 }

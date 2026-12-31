@@ -46,9 +46,8 @@ func TestSchema_FullLifecycle(t *testing.T) {
 	deleteCR(t, gvrSchema, name)
 	waitForCRDeleted(t, gvrSchema, name)
 
-	require.Eventually(t, func() bool {
-		return !sfExistsInDB(t, "SCHEMAS", dbSFName, sfName)
-	}, defaultTimeout, defaultInterval, "schema should be dropped")
+	require.True(t, sfExistsInDB(t, "SCHEMAS", dbSFName, sfName), "typed cleanup must retain the schema")
+	require.NoError(t, liveRun.Record("retained", "schemas", sfName))
 
 	deleteCR(t, gvrDatabase, dbName)
 }

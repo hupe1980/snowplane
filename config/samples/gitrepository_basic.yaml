@@ -2,9 +2,10 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: GitRepository
 metadata:
   name: gitrepository-sample
+  namespace: snowplane-system
 spec:
   providerRef:
-    name: snowplane-provider
+    name: default
   name: MY_GIT_REPO
   databaseName: MY_DATABASE
   schemaName: MY_SCHEMA

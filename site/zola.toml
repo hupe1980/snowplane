@@ -1,0 +1,22 @@
+base_url = "https://hupe1980.github.io/snowplane"
+title = "Snowplane"
+description = "Manage Snowflake databases, schemas, warehouses and grants with Snowplane, an open source Kubernetes operator. Apply YAML with kubectl, Argo CD or Flux."
+build_search_index = true
+generate_sitemap = true
+default_language = "en"
+compile_sass = false
+
+[markdown]
+smart_punctuation = false
+
+[markdown.highlighting]
+theme = "github-dark"
+
+[search]
+index_format = "fuse_json"
+include_title = true
+include_description = true
+include_content = true
+
+[extra]
+repo = "https://github.com/hupe1980/snowplane"

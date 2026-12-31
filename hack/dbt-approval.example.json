@@ -1,0 +1,27 @@
+{
+  "reviewID": "orders-test-001",
+  "uid": "reviewed-project-uid",
+  "generation": 2,
+  "providerUID": "reviewed-provider-uid",
+  "providerGeneration": 3,
+  "credentialVersion": "verified-revision",
+  "repositoryGeneration": 1,
+  "request": {
+    "account": "TEST123",
+    "region": "AWS_EU_CENTRAL_1",
+    "database": "MY_DATABASE",
+    "schema": "MY_SCHEMA",
+    "project": "ORDERS",
+    "repositoryUID": "reviewed-repository-uid",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "projectDirectory": "orders",
+    "profile": "orders_analytics",
+    "runtime": "1.12.3",
+    "target": "test",
+    "role": "ORDERS_RUNNER",
+    "warehouse": "TEST_WH",
+    "autoCompile": false,
+    "defaultWriteback": false,
+    "externalAccessIntegrations": []
+  }
+}

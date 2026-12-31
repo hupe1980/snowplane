@@ -1,0 +1,16 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: StorageIntegrationAzure
+metadata:
+  name: orders-storage-integration-azure
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_STORAGE_INTEGRATION_AZURE
+  azureTenantID: 11111111-2222-3333-4444-555555555555
+  storageAllowedLocations:
+  - azure://exampleorders.blob.core.windows.net/inbound/
+  enabled: false

@@ -34,7 +34,7 @@ type CreateUserOptions struct {
 	Name AccountObjectIdentifier
 
 	// UseCreateOrAlter emits CREATE OR ALTER USER instead of
-	// CREATE USER IF NOT EXISTS.
+	// CREATE USER.
 	UseCreateOrAlter bool
 
 	LoginName             *string

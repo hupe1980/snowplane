@@ -118,7 +118,7 @@ func TestConcurrency_ParallelDatabaseCreation(t *testing.T) {
 
 		require.Eventually(t, func() bool {
 			var db snowplanev1alpha1.Database
-			return k8sClient.Get(ctx, key, &db) != nil
+			return isDeleted(key, &db)
 		}, defaultTimeout, defaultInterval)
 	}
 }

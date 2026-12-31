@@ -56,7 +56,7 @@ func TestExternalVolume_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ExternalVolume{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ExternalVolume{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -133,7 +133,7 @@ func TestExternalVolume_DeleteWithOrphanPolicy(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.ExternalVolume
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
@@ -197,7 +197,7 @@ func TestExternalVolume_UpdateComment(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ExternalVolume{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ExternalVolume{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})

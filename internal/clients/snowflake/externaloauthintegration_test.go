@@ -25,7 +25,7 @@ func TestBuildCreateExternalOAuthIntegrationSQL(t *testing.T) {
 		}
 		got, err := buildCreateExternalOAuthIntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SECURITY INTEGRATION IF NOT EXISTS "MY_OAUTH"`)
+		assert.Contains(t, got, `CREATE SECURITY INTEGRATION "MY_OAUTH"`)
 		assert.Contains(t, got, "TYPE = EXTERNAL_OAUTH")
 		assert.Contains(t, got, "EXTERNAL_OAUTH_TYPE = OKTA")
 		assert.Contains(t, got, "EXTERNAL_OAUTH_ISSUER = 'https://dev-123.okta.com'")

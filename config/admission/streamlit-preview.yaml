@@ -1,0 +1,47 @@
+# Optional. Reserve the entire preview namespace for one read-only inspection.
+# Protect the provider, credential, policy and binding with platform RBAC.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: streamlit-preview.snowplane.hupe1980.github.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["snowplane.hupe1980.github.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["streamlits"]
+  matchConditions:
+    - name: preview-namespace
+      expression: request.namespace == "preview"
+  validations:
+    - expression: >-
+        object.metadata.name == "sales-preview" &&
+        object.spec.name == "SALES_PREVIEW" &&
+        object.spec.providerRef.name == "preview" &&
+        !has(object.spec.providerRef.namespace)
+      message: Only the local preview provider and reviewed app are permitted.
+    - expression: >-
+        has(object.spec.databaseName) && object.spec.databaseName == "SANDBOX" &&
+        has(object.spec.schemaName) && object.spec.schemaName == "APPS" &&
+        has(object.spec.warehouseName) && object.spec.warehouseName == "PREVIEW_WH"
+      message: The preview requires the reviewed sandbox database, schema and warehouse.
+    - expression: >-
+        object.spec.all(k, k in ["name", "databaseName", "schemaName", "warehouseName",
+          "providerRef", "managementPolicies", "deletionPolicy", "paused"]) &&
+        object.spec.deletionPolicy == "Orphan" &&
+        has(object.spec.managementPolicies) &&
+        has(object.spec.managementPolicies.observeOnly) &&
+        object.spec.managementPolicies.observeOnly &&
+        object.spec.managementPolicies.adoptionPolicy == "fail-if-exists" &&
+        !object.spec.managementPolicies.createOrAlter
+      message: Preview inspection requires observeOnly and Orphan. Source, egress and role overrides are prohibited.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: streamlit-preview.snowplane.hupe1980.github.io
+spec:
+  policyName: streamlit-preview.snowplane.hupe1980.github.io
+  validationActions: [Deny]

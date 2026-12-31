@@ -1,26 +1,5 @@
-# ValidatingAdmissionPolicy: restrict SQLStatement creation to allowed namespaces.
-#
-# This policy prevents SQLStatement resources from being created in namespaces
-# that are not explicitly allowed, providing an additional layer of defense
-# beyond Kubernetes RBAC for this high-privilege CRD.
-#
-# Requires Kubernetes 1.30+ (ValidatingAdmissionPolicy GA).
-#
-# To use this policy:
-# 1. Deploy the ValidatingAdmissionPolicy below.
-# 2. Deploy the ValidatingAdmissionPolicyBinding and set the allowed namespaces
-#    in the param ConfigMap.
-# 3. Create the ConfigMap in the controller namespace with the allowed namespaces.
-#
-# Example ConfigMap:
-#   apiVersion: v1
-#   kind: ConfigMap
-#   metadata:
-#     name: sqlstatement-namespace-allowlist
-#     namespace: snowplane-system
-#   data:
-#     allowedNamespaces: "data-eng,platform-team,etl-jobs"
----
+# Kubernetes 1.30+. Apply the allowlist ConfigMap first. Restrict changes to
+# that ConfigMap and grant policy users read access to it in snowplane-system.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -32,23 +11,20 @@ spec:
     kind: ConfigMap
   matchConstraints:
     resourceRules:
-      - apiGroups:
-          - snowplane.io
-        apiVersions:
-          - v1alpha1
-        operations:
-          - CREATE
-        resources:
-          - sqlstatements
+      - apiGroups: ["snowplane.hupe1980.github.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["sqlstatements"]
+  # Allow the controller to finish metadata-only finalizer updates after a
+  # namespace is removed from the list.
+  matchConditions:
+    - name: create-or-spec-change
+      expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"
   validations:
     - expression: >-
-        params.data.?allowedNamespaces.orValue("").split(",").exists(ns, ns.trim() == object.metadata.namespace)
-      message: >-
-        SQLStatement resources may only be created in namespaces listed in
-        the sqlstatement-namespace-allowlist ConfigMap. Contact your platform
-        team to request access.
-      messageExpression: >-
-        "namespace " + object.metadata.namespace + " is not allowed for SQLStatement resources"
+        has(params.data) && "allowedNamespaces" in params.data &&
+        params.data["allowedNamespaces"].split(",").exists(ns, ns.trim() == request.namespace)
+      message: "SQLStatement requires a namespace listed in sqlstatement-namespace-allowlist"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -61,6 +37,4 @@ spec:
     name: sqlstatement-namespace-allowlist
     namespace: snowplane-system
     parameterNotFoundAction: Deny
-  validationActions:
-    - Deny
-    - Audit
+  validationActions: [Deny, Audit]

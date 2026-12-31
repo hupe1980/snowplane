@@ -25,7 +25,7 @@ func TestBuildCreateQueueNotificationIntegrationSQL(t *testing.T) {
 		}
 		got, err := buildCreateQueueNotificationIntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE NOTIFICATION INTEGRATION IF NOT EXISTS "MY_QUEUE_INT"`)
+		assert.Contains(t, got, `CREATE NOTIFICATION INTEGRATION "MY_QUEUE_INT"`)
 		assert.Contains(t, got, "TYPE = QUEUE")
 		assert.Contains(t, got, "NOTIFICATION_PROVIDER = AWS_SNS")
 		assert.Contains(t, got, "DIRECTION = OUTBOUND")

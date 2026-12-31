@@ -83,7 +83,7 @@ func TestGrant_CreateLifecycle(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.GrantPrivilegesToAccountRole
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval, "grant should be cleaned up")
 }
 
@@ -139,7 +139,7 @@ func TestGrant_WithGrantOption(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.GrantPrivilegesToAccountRole
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -196,7 +196,7 @@ func TestGrant_DeleteWithOrphanPolicy(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.GrantPrivilegesToAccountRole
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	assert.False(t, revoked.Load(), "Snowflake REVOKE should not be called with Orphan policy")

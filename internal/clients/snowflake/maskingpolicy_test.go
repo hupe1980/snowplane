@@ -51,7 +51,7 @@ func TestBuildCreateMaskingPolicySQL(t *testing.T) {
 		}
 		got, err := buildCreateMaskingPolicySQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE MASKING POLICY IF NOT EXISTS "DB"."SCH"."MASK_EMAIL"`)
+		assert.Contains(t, got, `CREATE MASKING POLICY "DB"."SCH"."MASK_EMAIL"`)
 		assert.Contains(t, got, `AS ("val" VARCHAR) RETURNS VARCHAR`)
 		assert.Contains(t, got, "-> CASE WHEN current_role() IN ('ADMIN') THEN val ELSE '***' END")
 	})

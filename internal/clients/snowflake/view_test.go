@@ -24,7 +24,7 @@ func TestBuildCreateViewSQL(t *testing.T) {
 				Name:      NewSchemaObjectIdentifier("DB", "S", "V"),
 				Statement: "SELECT 1 AS ID",
 			},
-			expected: `CREATE VIEW IF NOT EXISTS "DB"."S"."V" AS SELECT 1 AS ID`,
+			expected: `CREATE VIEW "DB"."S"."V" AS SELECT 1 AS ID`,
 		},
 		{
 			name: "secure view with comment",
@@ -34,16 +34,7 @@ func TestBuildCreateViewSQL(t *testing.T) {
 				Secure:    true,
 				Comment:   ptr("my secure view"),
 			},
-			expected: `CREATE SECURE VIEW IF NOT EXISTS "DB"."S"."SECURE_V" COMMENT = 'my secure view' AS SELECT * FROM T`,
-		},
-		{
-			name: "or replace view",
-			opts: CreateViewOptions{
-				Name:      NewSchemaObjectIdentifier("DB", "S", "V"),
-				Statement: "SELECT 1",
-				OrReplace: true,
-			},
-			expected: `CREATE OR REPLACE VIEW "DB"."S"."V" AS SELECT 1`,
+			expected: `CREATE SECURE VIEW "DB"."S"."SECURE_V" COMMENT = 'my secure view' AS SELECT * FROM T`,
 		},
 		{
 			name: "view with change tracking",
@@ -52,7 +43,7 @@ func TestBuildCreateViewSQL(t *testing.T) {
 				Statement:      "SELECT 1",
 				ChangeTracking: ptr(true),
 			},
-			expected: `CREATE VIEW IF NOT EXISTS "DB"."S"."V" CHANGE_TRACKING = TRUE AS SELECT 1`,
+			expected: `CREATE VIEW "DB"."S"."V" CHANGE_TRACKING = TRUE AS SELECT 1`,
 		},
 	}
 
@@ -92,20 +83,6 @@ func TestBuildCreateViewSQL_CreateOrAlter(t *testing.T) {
 		assert.Equal(t, `CREATE OR ALTER SECURE VIEW "DB"."S"."V" AS SELECT 1`, got)
 	})
 
-	t.Run("ignores OrReplace when UseCreateOrAlter", func(t *testing.T) {
-		t.Parallel()
-		got, err := buildCreateViewSQL(CreateViewOptions{
-			Name:             NewSchemaObjectIdentifier("DB", "S", "V"),
-			Statement:        "SELECT 1",
-			OrReplace:        true,
-			UseCreateOrAlter: true,
-		})
-		require.NoError(t, err)
-		// UseCreateOrAlter takes precedence over OrReplace
-		assert.Contains(t, got, "CREATE OR ALTER")
-		assert.NotContains(t, got, "OR REPLACE")
-		assert.NotContains(t, got, "IF NOT EXISTS")
-	})
 }
 
 func TestBuildAlterViewStatements(t *testing.T) {
@@ -252,9 +229,7 @@ func TestAlterView_ReplaceStatement(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Should issue a single CREATE OR REPLACE VIEW, NOT ALTER.
 	require.Len(t, captured, 1)
-	// M-11: ReplaceStatement now uses CREATE OR ALTER (preserves grants) instead of CREATE OR REPLACE.
 	assert.Contains(t, captured[0], "CREATE OR ALTER")
 	assert.NotContains(t, captured[0], "OR REPLACE")
 	assert.Contains(t, captured[0], "SECURE")
@@ -291,3 +266,21 @@ type testResult struct{}
 
 func (testResult) LastInsertId() (int64, error) { return 0, nil }
 func (testResult) RowsAffected() (int64, error) { return 0, nil }
+
+func TestAlterViewNeverFallsBackToReplacement(t *testing.T) {
+	t.Parallel()
+	var statements []string
+	unsupported := fmt.Errorf("unsupported CREATE OR ALTER")
+	client := NewViewClient(&testSQLExec{
+		execFn: func(_ context.Context, sql string, _ ...any) error {
+			statements = append(statements, sql)
+			return unsupported
+		},
+	})
+	err := client.Alter(t.Context(), AlterViewOptions{
+		Name:             NewSchemaObjectIdentifier("DB", "S", "V"),
+		ReplaceStatement: &ReplaceViewStatement{Statement: "SELECT 1"},
+	})
+	require.ErrorIs(t, err, unsupported)
+	require.Equal(t, []string{`CREATE OR ALTER VIEW "DB"."S"."V" AS SELECT 1`}, statements)
+}

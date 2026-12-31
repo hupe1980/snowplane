@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -85,7 +87,7 @@ func newTestSecret(name, namespace string) *snowplanev1alpha1.SecretWithAuthoriz
 			DatabaseName:                testutil.Ptr("MY_DB"),
 			SchemaName:                  testutil.Ptr("MY_SCHEMA"),
 			APIAuthentication:           "my_integration",
-			OAuthRefreshToken:           "refresh-token-abc",
+			OAuthRefreshTokenRef:        snowplanev1alpha1.SecretKeyReference{Name: "source", Key: "payload"},
 			OAuthRefreshTokenExpiryTime: "2025-12-31 23:59:59",
 		},
 	}
@@ -120,6 +122,7 @@ func newTestReconciler(mock *mockService, objs ...runtime.Object) *reconciler.Ge
 		cb = cb.WithRuntimeObjects(obj)
 	}
 
+	cb = cb.WithRuntimeObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "default", UID: "source-uid"}, Data: map[string][]byte{"payload": []byte("refresh-token-abc")}})
 	c := cb.Build()
 	factory := testutil.NewTestClientFactory()
 	rec := record.NewFakeRecorder(100)
@@ -279,6 +282,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -312,6 +316,7 @@ func TestReconcile_UpdateCommentChanged(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 
@@ -344,6 +349,7 @@ func TestReconcile_AlterFails(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "alter failed")
@@ -376,6 +382,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.True(t, dropCalled)
@@ -405,6 +412,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.False(t, dropCalled)
@@ -431,6 +439,7 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -466,6 +475,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -485,7 +495,7 @@ func TestBuildCreateOptions(t *testing.T) {
 	obj := newTestSecret("mysecret", "default")
 	id := snowflake.NewSchemaObjectIdentifier("MY_DB", "MY_SCHEMA", "MY_SECRET")
 
-	opts := buildCreateOptions(obj, id)
+	opts := buildCreateOptions(obj, id, "refresh-token-abc")
 	assert.Equal(t, snowflake.SecretTypeOAuth2, opts.SecretType)
 	assert.Equal(t, "my_integration", opts.APIAuthentication)
 	assert.Equal(t, "refresh-token-abc", opts.OAuthRefreshToken)

@@ -10,7 +10,11 @@ import (
 )
 
 const (
-	namespace = "snowplane"
+	namespace       = "snowplane"
+	controllerLabel = "controller"
+	operationLabel  = "operation"
+	providerLabel   = "provider"
+	resultLabel     = "result"
 )
 
 // ReconcileTotal counts total reconciliation attempts by controller and result.
@@ -20,7 +24,7 @@ var ReconcileTotal = prometheus.NewCounterVec(
 		Name:      "reconcile_total",
 		Help:      "Total number of reconciliation attempts.",
 	},
-	[]string{"controller", "result"},
+	[]string{controllerLabel, resultLabel},
 )
 
 // ReconcileDuration observes the duration of each reconciliation loop.
@@ -31,7 +35,7 @@ var ReconcileDuration = prometheus.NewHistogramVec(
 		Help:      "Duration of reconciliation loops in seconds.",
 		Buckets:   prometheus.DefBuckets,
 	},
-	[]string{"controller"},
+	[]string{controllerLabel},
 )
 
 // SnowflakeOperationTotal counts Snowflake API calls by controller and operation.
@@ -41,7 +45,7 @@ var SnowflakeOperationTotal = prometheus.NewCounterVec(
 		Name:      "snowflake_operation_total",
 		Help:      "Total number of Snowflake API operations.",
 	},
-	[]string{"controller", "operation", "result"},
+	[]string{controllerLabel, operationLabel, resultLabel},
 )
 
 // SnowflakeOperationDuration observes the duration of Snowflake API calls.
@@ -52,7 +56,7 @@ var SnowflakeOperationDuration = prometheus.NewHistogramVec(
 		Help:      "Duration of Snowflake API operations in seconds.",
 		Buckets:   []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60},
 	},
-	[]string{"controller", "operation"},
+	[]string{controllerLabel, operationLabel},
 )
 
 // ClientPoolSize tracks the number of active Snowflake clients.
@@ -73,7 +77,7 @@ var (
 			Name:      "db_max_open_connections",
 			Help:      "Maximum number of open connections to Snowflake per provider.",
 		},
-		[]string{"provider"},
+		[]string{providerLabel},
 	)
 
 	// DBStatsOpenConns reports the current number of open connections per provider.
@@ -83,7 +87,7 @@ var (
 			Name:      "db_open_connections",
 			Help:      "Number of established connections (in-use + idle) per provider.",
 		},
-		[]string{"provider"},
+		[]string{providerLabel},
 	)
 
 	// DBStatsInUse reports the number of connections currently in use per provider.
@@ -93,7 +97,7 @@ var (
 			Name:      "db_in_use_connections",
 			Help:      "Number of connections currently in use per provider.",
 		},
-		[]string{"provider"},
+		[]string{providerLabel},
 	)
 
 	// DBStatsIdle reports the number of idle connections per provider.
@@ -103,7 +107,7 @@ var (
 			Name:      "db_idle_connections",
 			Help:      "Number of idle connections per provider.",
 		},
-		[]string{"provider"},
+		[]string{providerLabel},
 	)
 
 	// DBStatsWaitCount reports cumulative wait count for connections per provider.
@@ -114,7 +118,7 @@ var (
 			Name:      "db_wait_count",
 			Help:      "Cumulative number of connections waited for per provider (resets on pool recreation).",
 		},
-		[]string{"provider"},
+		[]string{providerLabel},
 	)
 
 	// DBStatsWaitDuration reports cumulative wait duration for connections per provider.
@@ -125,13 +129,13 @@ var (
 			Name:      "db_wait_duration_seconds",
 			Help:      "Cumulative time blocked waiting for a new connection per provider (resets on pool recreation).",
 		},
-		[]string{"provider"},
+		[]string{providerLabel},
 	)
 )
 
 // RecordDBStats publishes sql.DBStats for a given provider.
 func RecordDBStats(provider string, maxOpen, open, inUse, idle int, waitCount int64, waitDuration time.Duration) {
-	labels := prometheus.Labels{"provider": provider}
+	labels := prometheus.Labels{providerLabel: provider}
 	DBStatsMaxOpenConns.With(labels).Set(float64(maxOpen))
 	DBStatsOpenConns.With(labels).Set(float64(open))
 	DBStatsInUse.With(labels).Set(float64(inUse))
@@ -147,7 +151,7 @@ var SnowflakeRateLimitWaits = prometheus.NewCounterVec(
 		Name:      "rate_limit_waits_total",
 		Help:      "Total number of times a reconciler waited for the per-controller Snowflake rate limiter.",
 	},
-	[]string{"controller"},
+	[]string{controllerLabel},
 )
 
 // SnowflakeAccountRateLimitWaits counts how many times a reconciler waited
@@ -160,7 +164,7 @@ var SnowflakeAccountRateLimitWaits = prometheus.NewCounterVec(
 		Name:      "account_rate_limit_waits_total",
 		Help:      "Total number of times a reconciler waited for the per-account aggregate Snowflake rate limiter.",
 	},
-	[]string{"provider"},
+	[]string{providerLabel},
 )
 
 // AdoptionTotal counts resource adoption outcomes by controller and result.
@@ -170,7 +174,7 @@ var AdoptionTotal = prometheus.NewCounterVec(
 		Name:      "adoption_total",
 		Help:      "Total number of resource adoption attempts by outcome.",
 	},
-	[]string{"controller", "result"},
+	[]string{controllerLabel, resultLabel},
 )
 
 // DriftDetectedTotal counts drift detection events by controller.
@@ -180,7 +184,7 @@ var DriftDetectedTotal = prometheus.NewCounterVec(
 		Name:      "drift_detected_total",
 		Help:      "Total number of drift detection events.",
 	},
-	[]string{"controller"},
+	[]string{controllerLabel},
 )
 
 // OrphanedResourcesTotal counts resources orphaned during deletion due to
@@ -192,7 +196,7 @@ var OrphanedResourcesTotal = prometheus.NewCounterVec(
 		Name:      "orphaned_resources_total",
 		Help:      "Total number of Snowflake resources orphaned during deletion (provider resolution failed).",
 	},
-	[]string{"controller"},
+	[]string{controllerLabel},
 )
 
 // OwnershipConflictsTotal counts adoption attempts that were rejected because
@@ -203,7 +207,7 @@ var OwnershipConflictsTotal = prometheus.NewCounterVec(
 		Name:      "ownership_conflicts_total",
 		Help:      "Total number of adoption attempts rejected due to same-cluster ownership conflict.",
 	},
-	[]string{"controller"},
+	[]string{controllerLabel},
 )
 
 // CircuitBreakerTripsTotal counts the number of times a circuit breaker has
@@ -214,7 +218,7 @@ var CircuitBreakerTripsTotal = prometheus.NewCounterVec(
 		Name:      "circuit_breaker_trips_total",
 		Help:      "Total number of circuit breaker trips (transitions to open state) per provider.",
 	},
-	[]string{"provider"},
+	[]string{providerLabel},
 )
 
 // CircuitBreakerState reports the current circuit breaker state per provider
@@ -225,7 +229,7 @@ var CircuitBreakerState = prometheus.NewGaugeVec(
 		Name:      "circuit_breaker_state",
 		Help:      "Current circuit breaker state per provider (0=closed, 1=open, 2=half-open).",
 	},
-	[]string{"provider"},
+	[]string{providerLabel},
 )
 
 // LateInitTotal counts late-initialization events by controller and result.
@@ -235,7 +239,7 @@ var LateInitTotal = prometheus.NewCounterVec(
 		Name:      "late_init_total",
 		Help:      "Total number of late-initialization events (spec enriched from observed Snowflake state).",
 	},
-	[]string{"controller", "result"},
+	[]string{controllerLabel, resultLabel},
 )
 
 // PreflightFailuresTotal counts pre-flight check failures by controller and reason.
@@ -245,7 +249,7 @@ var PreflightFailuresTotal = prometheus.NewCounterVec(
 		Name:      "preflight_failures_total",
 		Help:      "Total number of pre-flight check failures that delay reconciliation.",
 	},
-	[]string{"controller", "reason"},
+	[]string{controllerLabel, "reason"},
 )
 
 // SnowflakeErrorCodesTotal counts Snowflake errors by provider and error code.
@@ -255,7 +259,7 @@ var SnowflakeErrorCodesTotal = prometheus.NewCounterVec(
 		Name:      "snowflake_error_codes_total",
 		Help:      "Total number of Snowflake errors by error code (e.g. 2002=already exists, 3001=not authorized).",
 	},
-	[]string{"provider", "code"},
+	[]string{providerLabel, "code"},
 )
 
 // ProviderConfigHealthy reports whether each ProviderConfig is healthy
@@ -266,7 +270,7 @@ var ProviderConfigHealthy = prometheus.NewGaugeVec(
 		Name:      "providerconfig_healthy",
 		Help:      "Whether a ProviderConfig is healthy (1=connected, 0=unhealthy).",
 	},
-	[]string{"provider", "account"},
+	[]string{providerLabel, "account"},
 )
 
 // SQLStatementExecutionsTotal counts SQLStatement executions by namespace, operation, and result.
@@ -277,7 +281,7 @@ var SQLStatementExecutionsTotal = prometheus.NewCounterVec(
 		Name:      "sql_statement_executions_total",
 		Help:      "Total number of SQLStatement SQL executions (audit trail for arbitrary SQL).",
 	},
-	[]string{"namespace", "operation"},
+	[]string{"namespace", operationLabel},
 )
 
 // SQLStatementDeniedTotal counts SQLStatement executions blocked by the
@@ -288,7 +292,7 @@ var SQLStatementDeniedTotal = prometheus.NewCounterVec(
 		Name:      "sql_statement_denied_total",
 		Help:      "Total number of SQLStatement executions blocked by the statement denylist.",
 	},
-	[]string{"namespace", "operation"},
+	[]string{"namespace", operationLabel},
 )
 
 // PolicyBodyRejectionsTotal counts policy body validation rejections by
@@ -299,45 +303,45 @@ var PolicyBodyRejectionsTotal = prometheus.NewCounterVec(
 		Name:      "policy_body_rejections_total",
 		Help:      "Total number of policy body validation rejections (denylist matches in masking/row-access policy bodies).",
 	},
-	[]string{"controller"},
+	[]string{controllerLabel},
 )
 
 // RecordAdoption records a successful resource adoption.
 func RecordAdoption(controller string) {
-	AdoptionTotal.With(prometheus.Labels{"controller": controller, "result": "adopted"}).Inc()
+	AdoptionTotal.With(prometheus.Labels{controllerLabel: controller, resultLabel: "adopted"}).Inc()
 }
 
 // RecordAdoptionRejected records a rejected adoption (resource already exists, no adopt annotation).
 func RecordAdoptionRejected(controller string) {
-	AdoptionTotal.With(prometheus.Labels{"controller": controller, "result": "rejected"}).Inc()
+	AdoptionTotal.With(prometheus.Labels{controllerLabel: controller, resultLabel: "rejected"}).Inc()
 }
 
 // RecordDriftDetected records a drift detection event.
 func RecordDriftDetected(controller string) {
-	DriftDetectedTotal.With(prometheus.Labels{"controller": controller}).Inc()
+	DriftDetectedTotal.With(prometheus.Labels{controllerLabel: controller}).Inc()
 }
 
 // RecordOrphanedResource records a resource orphaned during deletion because
 // the provider could not be resolved.
 func RecordOrphanedResource(controller string) {
-	OrphanedResourcesTotal.With(prometheus.Labels{"controller": controller}).Inc()
+	OrphanedResourcesTotal.With(prometheus.Labels{controllerLabel: controller}).Inc()
 }
 
 // RecordOwnershipConflict records an adoption attempt rejected because another
 // CR already manages the same Snowflake resource.
 func RecordOwnershipConflict(controller string) {
-	OwnershipConflictsTotal.With(prometheus.Labels{"controller": controller}).Inc()
+	OwnershipConflictsTotal.With(prometheus.Labels{controllerLabel: controller}).Inc()
 }
 
 // RecordCircuitBreakerTrip increments the trip counter for a provider.
 func RecordCircuitBreakerTrip(provider string) {
-	CircuitBreakerTripsTotal.With(prometheus.Labels{"provider": provider}).Inc()
+	CircuitBreakerTripsTotal.With(prometheus.Labels{providerLabel: provider}).Inc()
 }
 
 // SetCircuitBreakerState updates the state gauge for a provider.
 // Values: 0 = closed, 1 = open, 2 = half-open.
 func SetCircuitBreakerState(provider string, state float64) {
-	CircuitBreakerState.With(prometheus.Labels{"provider": provider}).Set(state)
+	CircuitBreakerState.With(prometheus.Labels{providerLabel: provider}).Set(state)
 }
 
 // SetProviderConfigHealthy updates the health gauge for a ProviderConfig.
@@ -348,13 +352,13 @@ func SetProviderConfigHealthy(provider, account string, healthy bool) {
 		val = 1
 	}
 
-	ProviderConfigHealthy.With(prometheus.Labels{"provider": provider, "account": account}).Set(val)
+	ProviderConfigHealthy.With(prometheus.Labels{providerLabel: provider, "account": account}).Set(val)
 }
 
 // DeleteProviderConfigHealthy removes the health gauge for a ProviderConfig
 // that has been deleted, preventing stale metrics.
 func DeleteProviderConfigHealthy(provider string) {
-	ProviderConfigHealthy.DeletePartialMatch(prometheus.Labels{"provider": provider})
+	ProviderConfigHealthy.DeletePartialMatch(prometheus.Labels{providerLabel: provider})
 }
 
 // RecordLateInit records a late-initialization event.
@@ -364,34 +368,34 @@ func RecordLateInit(controller string, modified bool) {
 		result = "modified"
 	}
 
-	LateInitTotal.With(prometheus.Labels{"controller": controller, "result": result}).Inc()
+	LateInitTotal.With(prometheus.Labels{controllerLabel: controller, resultLabel: result}).Inc()
 }
 
 // RecordPreflightFailure records a pre-flight check failure.
 func RecordPreflightFailure(controller, reason string) {
-	PreflightFailuresTotal.With(prometheus.Labels{"controller": controller, "reason": reason}).Inc()
+	PreflightFailuresTotal.With(prometheus.Labels{controllerLabel: controller, "reason": reason}).Inc()
 }
 
 // RecordSnowflakeErrorCode records a Snowflake error by code.
 func RecordSnowflakeErrorCode(provider string, code int) {
-	SnowflakeErrorCodesTotal.With(prometheus.Labels{"provider": provider, "code": fmt.Sprintf("%d", code)}).Inc()
+	SnowflakeErrorCodesTotal.With(prometheus.Labels{providerLabel: provider, "code": fmt.Sprintf("%d", code)}).Inc()
 }
 
 // RecordSQLStatementExecution records an SQLStatement execution event.
 // operation is one of: "execute", "revert".
 func RecordSQLStatementExecution(namespace, operation string) {
-	SQLStatementExecutionsTotal.With(prometheus.Labels{"namespace": namespace, "operation": operation}).Inc()
+	SQLStatementExecutionsTotal.With(prometheus.Labels{"namespace": namespace, operationLabel: operation}).Inc()
 }
 
 // RecordSQLStatementDenied records an SQLStatement execution blocked by the denylist.
 // operation is one of: "execute", "revert".
 func RecordSQLStatementDenied(namespace, operation string) {
-	SQLStatementDeniedTotal.With(prometheus.Labels{"namespace": namespace, "operation": operation}).Inc()
+	SQLStatementDeniedTotal.With(prometheus.Labels{"namespace": namespace, operationLabel: operation}).Inc()
 }
 
 // RecordPolicyBodyRejection records a policy body denylist rejection.
 func RecordPolicyBodyRejection(controller string) {
-	PolicyBodyRejectionsTotal.With(prometheus.Labels{"controller": controller}).Inc()
+	PolicyBodyRejectionsTotal.With(prometheus.Labels{controllerLabel: controller}).Inc()
 }
 
 // NULBytesStrippedTotal counts NUL byte removals by the SQL escaping layer.
@@ -422,13 +426,13 @@ func ObserveSnowflakeOp(controller, operation string, fn func() error) error {
 	}
 
 	SnowflakeOperationTotal.With(prometheus.Labels{
-		"controller": controller,
-		"operation":  operation,
-		"result":     result,
+		controllerLabel: controller,
+		operationLabel:  operation,
+		resultLabel:     result,
 	}).Inc()
 	SnowflakeOperationDuration.With(prometheus.Labels{
-		"controller": controller,
-		"operation":  operation,
+		controllerLabel: controller,
+		operationLabel:  operation,
 	}).Observe(duration)
 
 	return err
@@ -457,7 +461,7 @@ func SetShardInfo(shardID, shardCount int) {
 // RecordReconcile emits the reconcile result counter.
 // result is one of: "success", "error", "terminal".
 func RecordReconcile(controller string, result string) {
-	ReconcileTotal.With(prometheus.Labels{"controller": controller, "result": result}).Inc()
+	ReconcileTotal.With(prometheus.Labels{controllerLabel: controller, resultLabel: result}).Inc()
 }
 
 func init() {

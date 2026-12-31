@@ -44,7 +44,7 @@ func TestBuildCreateRowAccessPolicySQL(t *testing.T) {
 		}
 		got, err := buildCreateRowAccessPolicySQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE ROW ACCESS POLICY IF NOT EXISTS "DB"."SCH"."RAP_REGION"`)
+		assert.Contains(t, got, `CREATE ROW ACCESS POLICY "DB"."SCH"."RAP_REGION"`)
 		assert.Contains(t, got, "AS (region VARCHAR) RETURNS BOOLEAN")
 		assert.Contains(t, got, "-> current_role() IN ('ADMIN') OR region = current_region()")
 	})

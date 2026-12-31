@@ -27,10 +27,9 @@ type CreateViewOptions struct {
 	Secure         bool
 	Comment        *string
 	ChangeTracking *bool
-	OrReplace      bool
 
 	// UseCreateOrAlter emits CREATE OR ALTER VIEW instead of
-	// CREATE VIEW IF NOT EXISTS / CREATE OR REPLACE VIEW.
+	// CREATE VIEW for an existing managed view.
 	UseCreateOrAlter bool
 }
 
@@ -58,7 +57,7 @@ type AlterViewOptions struct {
 
 	// ReplaceStatement, when non-nil, indicates the view body (AS query) has
 	// changed. Since ALTER VIEW cannot change the statement, the Alter method
-	// issues a CREATE OR REPLACE VIEW instead. All other mutable fields
+	// issues CREATE OR ALTER VIEW instead. All other mutable fields
 	// (Secure, Comment, ChangeTracking) are applied in the same operation.
 	ReplaceStatement *ReplaceViewStatement
 
@@ -67,7 +66,7 @@ type AlterViewOptions struct {
 }
 
 // ReplaceViewStatement carries the full view spec needed for a
-// CREATE OR REPLACE VIEW when the statement changes (R9-1).
+// CREATE OR ALTER VIEW when the statement changes.
 type ReplaceViewStatement struct {
 	Statement      string
 	Secure         bool
@@ -111,10 +110,6 @@ func buildCreateViewSQL(opts CreateViewOptions) (string, error) {
 		b.WriteString("CREATE OR ALTER")
 	} else {
 		b.WriteString("CREATE")
-
-		if opts.OrReplace {
-			b.WriteString(" OR REPLACE")
-		}
 	}
 
 	if opts.Secure {
@@ -122,10 +117,6 @@ func buildCreateViewSQL(opts CreateViewOptions) (string, error) {
 	}
 
 	b.WriteString(" VIEW")
-
-	if !opts.UseCreateOrAlter && !opts.OrReplace {
-		b.WriteString(" IF NOT EXISTS")
-	}
 
 	b.WriteString(" ")
 	b.WriteString(opts.Name.FullyQualifiedName())
@@ -193,60 +184,21 @@ func buildAlterViewStatements(opts AlterViewOptions) ([]string, error) {
 }
 
 // Alter alters a view in Snowflake. Only changed fields are sent.
-// When the view body (statement) changes, Snowflake's ALTER VIEW does not
-// support it, so a CREATE OR REPLACE VIEW is issued instead (R9-1).
+// A definition update must not silently replace the view on failure.
 func (v *ViewClient) Alter(ctx context.Context, opts AlterViewOptions) error {
 	if err := opts.Validate(); err != nil {
 		return NewTerminalError(fmt.Errorf("invalid alter view options: %w", err))
 	}
 
-	// Statement change → CREATE OR ALTER VIEW (preserves grants).
-	// Falls back to CREATE OR REPLACE VIEW on accounts that lack CREATE OR ALTER support.
-	if opts.ReplaceStatement != nil {
-		rs := opts.ReplaceStatement
-
-		createOpts := CreateViewOptions{
+	if rs := opts.ReplaceStatement; rs != nil {
+		return v.Create(ctx, CreateViewOptions{
 			Name:             opts.Name,
 			Statement:        rs.Statement,
 			Secure:           rs.Secure,
 			Comment:          rs.Comment,
 			ChangeTracking:   rs.ChangeTracking,
 			UseCreateOrAlter: true,
-		}
-
-		sql, err := buildCreateViewSQL(createOpts)
-		if err != nil {
-			return NewTerminalError(fmt.Errorf("building create view SQL: %w", err))
-		}
-
-		if _, err := v.client.Exec(ctx, sql); err != nil {
-			// Fallback: if CREATE OR ALTER is unsupported, retry with CREATE OR REPLACE.
-			if isCreateOrAlterUnsupportedErr(err) {
-				fallbackOpts := CreateViewOptions{
-					Name:           opts.Name,
-					Statement:      rs.Statement,
-					Secure:         rs.Secure,
-					Comment:        rs.Comment,
-					ChangeTracking: rs.ChangeTracking,
-					OrReplace:      true,
-				}
-
-				fallbackSQL, err := buildCreateViewSQL(fallbackOpts)
-				if err != nil {
-					return NewTerminalError(fmt.Errorf("building create view SQL: %w", err))
-				}
-
-				if _, err2 := v.client.Exec(ctx, fallbackSQL); err2 != nil {
-					return fmt.Errorf("replacing view %s (fallback): %w", opts.Name, err2)
-				}
-
-				return nil
-			}
-
-			return fmt.Errorf("replacing view %s: %w", opts.Name, err)
-		}
-
-		return nil
+		})
 	}
 
 	stmts, err := buildAlterViewStatements(opts)
@@ -301,7 +253,7 @@ func (v *ViewClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier) 
 	}
 	defer closeRows(rows)
 
-	return scanViewShowOutput(rows, name.Name())
+	return scanViewShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a ViewObservation.
@@ -322,8 +274,8 @@ func (v *ViewClient) Observe(ctx context.Context, name SchemaObjectIdentifier) (
 }
 
 // scanViewShowOutput scans SHOW VIEWS results for a matching row.
-func scanViewShowOutput(rows *sql.Rows, name string) (*v1alpha1.ViewShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ViewShowOutput, error) {
+func scanViewShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.ViewShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ViewShowOutput, error) {
 		return &v1alpha1.ViewShowOutput{
 			CreatedOn:      m["created_on"],
 			Name:           m["name"],
@@ -336,10 +288,4 @@ func scanViewShowOutput(rows *sql.Rows, name string) (*v1alpha1.ViewShowOutput, 
 			ChangeTracking: strings.EqualFold(m["change_tracking"], "ON"),
 		}, nil
 	})
-}
-
-// isCreateOrAlterUnsupportedErr checks whether an error indicates that the
-// CREATE OR ALTER syntax is not supported by the Snowflake account.
-func isCreateOrAlterUnsupportedErr(err error) bool {
-	return IsCreateOrAlterUnsupported(err)
 }

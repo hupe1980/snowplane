@@ -202,7 +202,7 @@ func (p *PipeClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier) 
 	}
 	defer closeRows(rows)
 
-	return scanPipeShowOutput(rows, name.Name())
+	return scanPipeShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a PipeObservation.
@@ -223,8 +223,8 @@ func (p *PipeClient) Observe(ctx context.Context, name SchemaObjectIdentifier) (
 }
 
 // scanPipeShowOutput scans SHOW PIPES results for a matching row.
-func scanPipeShowOutput(rows *sql.Rows, name string) (*v1alpha1.PipeShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.PipeShowOutput, error) {
+func scanPipeShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.PipeShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.PipeShowOutput, error) {
 		return &v1alpha1.PipeShowOutput{
 			CreatedOn:           m["created_on"],
 			Name:                m["name"],

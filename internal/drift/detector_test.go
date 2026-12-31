@@ -263,8 +263,7 @@ func TestResult_ImmutableSummary(t *testing.T) {
 		Result()
 
 	summary := r.ImmutableSummary()
-	assert.Contains(t, summary, `NAME: expected "WH1", found "WH2"`)
-	assert.Contains(t, summary, `OWNER: expected "SYSADMIN", found "ACCOUNTADMIN"`)
+	assert.Equal(t, "NAME, OWNER", summary)
 	assert.NotContains(t, summary, "COMMENT", "ImmutableSummary must not include mutable fields")
 }
 

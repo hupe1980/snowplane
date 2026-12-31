@@ -73,7 +73,7 @@ func TestBuildCreateResourceMonitorSQL(t *testing.T) {
 		}
 		got, err := buildCreateResourceMonitorSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE RESOURCE MONITOR IF NOT EXISTS "MY_MONITOR" WITH`, got)
+		assert.Equal(t, `CREATE RESOURCE MONITOR "MY_MONITOR" WITH`, got)
 	})
 
 	t.Run("WithCreditQuota", func(t *testing.T) {

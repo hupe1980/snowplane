@@ -7,15 +7,13 @@ import (
 	"strings"
 )
 
-// StatementDenylist blocks SQL statements whose leading keyword matches any
+// StatementDenylist checks SQL text for any
 // denied pattern. Each entry is a case-insensitive word boundary pattern
 // compiled from a simple keyword string (e.g., "DROP DATABASE" becomes
 // `(?i)\bDROP\s+DATABASE\b`).
 //
-// The denylist is evaluated against the raw SQL before execution. If any
-// statement in a multi-statement SQL string matches, the entire execution
-// is rejected. This is defense-in-depth — it does not replace Snowflake
-// RBAC or Kubernetes RBAC for SQLStatement resources.
+// The denylist is evaluated against the raw SQL before execution. Use Snowflake
+// and Kubernetes access controls to enforce privilege boundaries.
 type StatementDenylist struct {
 	patterns []*denyEntry
 }

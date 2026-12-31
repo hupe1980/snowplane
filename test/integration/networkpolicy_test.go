@@ -47,7 +47,7 @@ func TestNetworkPolicy_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.NetworkPolicy{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.NetworkPolicy{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -113,7 +113,7 @@ func TestNetworkPolicy_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.NetworkPolicy{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.NetworkPolicy{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

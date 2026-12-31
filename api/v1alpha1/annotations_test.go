@@ -20,7 +20,7 @@ func TestIsCreateOrAlter_ManagementPolicies(t *testing.T) {
 	t.Parallel()
 
 	// Defaults to true when nil.
-	assert.True(t, ManagementPolicies{}.IsCreateOrAlter())
+	assert.False(t, ManagementPolicies{}.IsCreateOrAlter())
 	assert.True(t, ManagementPolicies{CreateOrAlter: ptr(true)}.IsCreateOrAlter())
 	assert.False(t, ManagementPolicies{CreateOrAlter: ptr(false)}.IsCreateOrAlter())
 }

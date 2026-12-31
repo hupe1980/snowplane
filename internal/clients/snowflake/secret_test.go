@@ -26,7 +26,7 @@ func TestBuildCreateSecretSQL(t *testing.T) {
 
 		got, err := buildCreateSecretSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SECRET IF NOT EXISTS "DB"."SCH"."MY_SECRET"`)
+		assert.Contains(t, got, `CREATE SECRET "DB"."SCH"."MY_SECRET"`)
 		assert.Contains(t, got, "TYPE = OAUTH2")
 		assert.Contains(t, got, `API_AUTHENTICATION = "MY_AUTH"`)
 		assert.Contains(t, got, "OAUTH_SCOPES")
@@ -47,7 +47,7 @@ func TestBuildCreateSecretSQL(t *testing.T) {
 
 		got, err := buildCreateSecretSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SECRET IF NOT EXISTS "DB"."SCH"."ACG_SECRET"`)
+		assert.Contains(t, got, `CREATE SECRET "DB"."SCH"."ACG_SECRET"`)
 		assert.Contains(t, got, "TYPE = OAUTH2")
 		assert.Contains(t, got, "OAUTH_REFRESH_TOKEN = 'abc123'")
 		assert.Contains(t, got, "OAUTH_REFRESH_TOKEN_EXPIRY_TIME = '2025-01-06 20:00:00'")
@@ -64,7 +64,7 @@ func TestBuildCreateSecretSQL(t *testing.T) {
 
 		got, err := buildCreateSecretSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SECRET IF NOT EXISTS "DB"."SCH"."BA_SECRET"`)
+		assert.Contains(t, got, `CREATE SECRET "DB"."SCH"."BA_SECRET"`)
 		assert.Contains(t, got, "TYPE = PASSWORD")
 		assert.Contains(t, got, "USERNAME = 'myuser'")
 		assert.Contains(t, got, "PASSWORD = 'mypass'")
@@ -80,7 +80,7 @@ func TestBuildCreateSecretSQL(t *testing.T) {
 
 		got, err := buildCreateSecretSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SECRET IF NOT EXISTS "DB"."SCH"."GS_SECRET"`)
+		assert.Contains(t, got, `CREATE SECRET "DB"."SCH"."GS_SECRET"`)
 		assert.Contains(t, got, "TYPE = GENERIC_STRING")
 		assert.Contains(t, got, "SECRET_STRING = 'my-api-token'")
 	})

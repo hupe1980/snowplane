@@ -233,7 +233,7 @@ func (c *GitRepositoryClient) ShowByID(ctx context.Context, name SchemaObjectIde
 	}
 	defer closeRows(rows)
 
-	return scanGitRepositoryShowOutput(rows, name.Name())
+	return scanGitRepositoryShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a GitRepositoryObservation.
@@ -254,8 +254,8 @@ func (c *GitRepositoryClient) Observe(ctx context.Context, name SchemaObjectIden
 }
 
 // scanGitRepositoryShowOutput scans SHOW GIT REPOSITORIES results for a matching row.
-func scanGitRepositoryShowOutput(rows *sql.Rows, name string) (*v1alpha1.GitRepositoryShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.GitRepositoryShowOutput, error) {
+func scanGitRepositoryShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.GitRepositoryShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.GitRepositoryShowOutput, error) {
 		return &v1alpha1.GitRepositoryShowOutput{
 			CreatedOn:      m["created_on"],
 			Name:           m["name"],

@@ -15,7 +15,7 @@ spec:
     name: my-warehouse
   schedule: "USING CRON 0 */6 * * * America/New_York"
   condition: >-
-    SELECT COUNT(*)
+    SELECT 1
     FROM orders
     WHERE status = 'PENDING'
       AND created_at < DATEADD('hour', -24, CURRENT_TIMESTAMP())

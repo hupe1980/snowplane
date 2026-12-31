@@ -225,12 +225,12 @@ func TestBuilder_SetQuotedKeyword(t *testing.T) {
 func TestBuilder_Combined(t *testing.T) {
 	t.Parallel()
 	var b Builder
-	b.WriteString(`CREATE DATABASE IF NOT EXISTS "MY_DB"`)
+	b.WriteString(`CREATE DATABASE "MY_DB"`)
 	b.SetString("COMMENT", ptr("test"))
 	b.SetInt32("DATA_RETENTION_TIME_IN_DAYS", ptr(int32(7)))
 	b.SetBool("REPLACE_INVALID_CHARACTERS", ptr(false))
 	b.SetKeyword("METRIC_LEVEL", ptr("ALL"))
-	expected := `CREATE DATABASE IF NOT EXISTS "MY_DB" COMMENT = 'test' DATA_RETENTION_TIME_IN_DAYS = 7 REPLACE_INVALID_CHARACTERS = FALSE METRIC_LEVEL = ALL`
+	expected := `CREATE DATABASE "MY_DB" COMMENT = 'test' DATA_RETENTION_TIME_IN_DAYS = 7 REPLACE_INVALID_CHARACTERS = FALSE METRIC_LEVEL = ALL`
 	assert.Equal(t, expected, b.String())
 }
 
@@ -871,4 +871,14 @@ func TestValidateIdentifierParts(t *testing.T) {
 		t.Parallel()
 		assert.NoError(t, ValidateIdentifierParts("MY DB.MY SCHEMA.MY TABLE"))
 	})
+}
+
+func TestParentDropSQL(t *testing.T) {
+	// Both statements can remove children in Snowflake. Omitting CASCADE
+	// cannot serve as a retention guard for a parent controller.
+	for kind, name := range map[string]string{"DATABASE": `"PRODUCT"`, "SCHEMA": `"PRODUCT"."ORDERS"`} {
+		implicit := "DROP " + kind + " IF EXISTS " + name
+		assert.Equal(t, implicit, DropIfExists(kind, name))
+		assert.Equal(t, implicit+" CASCADE", DropIfExistsCascade(kind, name))
+	}
 }

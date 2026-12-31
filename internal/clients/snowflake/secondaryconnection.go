@@ -79,7 +79,7 @@ func buildCreateSecondaryConnectionSQL(opts CreateSecondaryConnectionOptions) (s
 
 	fqn := sqlbuilder.QuoteIdentifier(opts.Name.Name())
 	replicaOf := sqlbuilder.QuoteIdentifierParts(opts.AsReplicaOf)
-	stmt := fmt.Sprintf("CREATE CONNECTION IF NOT EXISTS %s AS REPLICA OF %s", fqn, replicaOf)
+	stmt := fmt.Sprintf("CREATE CONNECTION %s AS REPLICA OF %s", fqn, replicaOf)
 
 	if opts.Comment != nil {
 		stmt += fmt.Sprintf(" COMMENT = '%s'", sqlbuilder.EscapeString(*opts.Comment))

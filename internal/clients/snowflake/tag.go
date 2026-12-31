@@ -26,7 +26,7 @@ type CreateTagOptions struct {
 	Comment       *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER TAG instead of
-	// CREATE TAG IF NOT EXISTS.
+	// CREATE TAG.
 	UseCreateOrAlter bool
 }
 
@@ -216,7 +216,7 @@ func (t *TagClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier) (
 	}
 	defer closeRows(rows)
 
-	return scanTagShowOutput(rows, name.Name())
+	return scanTagShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a TagObservation.
@@ -237,8 +237,8 @@ func (t *TagClient) Observe(ctx context.Context, name SchemaObjectIdentifier) (*
 }
 
 // scanTagShowOutput scans SHOW TAGS results for a matching row.
-func scanTagShowOutput(rows *sql.Rows, name string) (*v1alpha1.TagShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.TagShowOutput, error) {
+func scanTagShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.TagShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.TagShowOutput, error) {
 		return &v1alpha1.TagShowOutput{
 			CreatedOn:     m["created_on"],
 			Name:          m["name"],

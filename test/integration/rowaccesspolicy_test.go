@@ -18,9 +18,8 @@ import (
 func TestRowAccessPolicy_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"rap-db", "RAP_DB", "rap-schema", "RAP_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -51,7 +50,7 @@ func TestRowAccessPolicy_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.RowAccessPolicy{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.RowAccessPolicy{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -74,9 +73,8 @@ func TestRowAccessPolicy_CreateLifecycle(t *testing.T) {
 func TestRowAccessPolicy_DeleteWithOrphanPolicy(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"rap-orphan-db", "RAP_ORPHAN_DB", "rap-orphan-schema", "RAP_ORPHAN_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -121,7 +119,7 @@ func TestRowAccessPolicy_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.RowAccessPolicy{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.RowAccessPolicy{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

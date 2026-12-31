@@ -2,11 +2,11 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: GrantPrivilegesToAccountRole
 metadata:
   name: create-database-on-account
-  namespace: default
+  namespace: snowplane-system
 spec:
   privilege: CREATE DATABASE
-  on:
+  "on":
     account: true
-  accountRole: SYSADMIN
+  accountRole: MY_ROLE
   providerRef:
     name: default

@@ -37,64 +37,6 @@ func (m *mockExecutor) QueryRow(_ context.Context, _ string, _ ...any) *snowflak
 	return snowflake.NewErrorRow(nil)
 }
 
-// --- splitStatements ---
-
-func TestSplitStatements_Single(t *testing.T) {
-	t.Parallel()
-
-	stmts := splitStatements("CREATE TABLE t1 (id INT)")
-	assert.Equal(t, []string{"CREATE TABLE t1 (id INT)"}, stmts)
-}
-
-func TestSplitStatements_Multiple(t *testing.T) {
-	t.Parallel()
-
-	stmts := splitStatements("CREATE TABLE t1 (id INT); INSERT INTO t1 VALUES (1)")
-	assert.Equal(t, []string{"CREATE TABLE t1 (id INT)", "INSERT INTO t1 VALUES (1)"}, stmts)
-}
-
-func TestSplitStatements_TrailingSemicolon(t *testing.T) {
-	t.Parallel()
-
-	stmts := splitStatements("SELECT 1;")
-	assert.Equal(t, []string{"SELECT 1"}, stmts)
-}
-
-func TestSplitStatements_EmptySegments(t *testing.T) {
-	t.Parallel()
-
-	stmts := splitStatements("SELECT 1; ; ; SELECT 2")
-	assert.Equal(t, []string{"SELECT 1", "SELECT 2"}, stmts)
-}
-
-func TestSplitStatements_Whitespace(t *testing.T) {
-	t.Parallel()
-
-	stmts := splitStatements("  SELECT 1  ;  SELECT 2  ")
-	assert.Equal(t, []string{"SELECT 1", "SELECT 2"}, stmts)
-}
-
-func TestSplitStatements_QuotedSemicolon(t *testing.T) {
-	t.Parallel()
-
-	stmts := splitStatements("INSERT INTO t VALUES ('hello; world')")
-	assert.Equal(t, []string{"INSERT INTO t VALUES ('hello; world')"}, stmts)
-}
-
-func TestSplitStatements_EscapedQuote(t *testing.T) {
-	t.Parallel()
-
-	stmts := splitStatements("INSERT INTO t VALUES ('it''s a test'); SELECT 1")
-	assert.Equal(t, []string{"INSERT INTO t VALUES ('it''s a test')", "SELECT 1"}, stmts)
-}
-
-func TestSplitStatements_MultipleQuotedSegments(t *testing.T) {
-	t.Parallel()
-
-	stmts := splitStatements("SELECT 'a;b'; SELECT 'c;d'")
-	assert.Equal(t, []string{"SELECT 'a;b'", "SELECT 'c;d'"}, stmts)
-}
-
 // --- matchesAllExpectations ---
 
 func TestMatchesAllExpectations_Empty(t *testing.T) {
@@ -203,24 +145,16 @@ func TestExecute_SingleStatement(t *testing.T) {
 	assert.Equal(t, []string{"CREATE TABLE t1 (id INT)"}, execCalls)
 }
 
-func TestExecute_MultiStatement(t *testing.T) {
+func TestExecutePreservesStatementBoundaries(t *testing.T) {
 	t.Parallel()
-
 	var execCalls []string
-
-	mock := &mockExecutor{
-		execFn: func(_ context.Context, query string) (sql.Result, error) {
-			execCalls = append(execCalls, query)
-			return nil, nil
-		},
-	}
-
-	c := NewClient(mock)
-	err := c.Execute(context.Background(), "CREATE TABLE t1 (id INT); INSERT INTO t1 VALUES (1)")
-	require.NoError(t, err)
-	assert.Len(t, execCalls, 2)
-	assert.Equal(t, "CREATE TABLE t1 (id INT)", execCalls[0])
-	assert.Equal(t, "INSERT INTO t1 VALUES (1)", execCalls[1])
+	c := NewClient(&mockExecutor{execFn: func(_ context.Context, query string) (sql.Result, error) {
+		execCalls = append(execCalls, query)
+		return nil, nil
+	}})
+	const statement = `CREATE TABLE "a;b" (id INT) COMMENT = $$one; two$$ /* ; */`
+	require.NoError(t, c.Execute(t.Context(), statement))
+	assert.Equal(t, []string{statement}, execCalls)
 }
 
 func TestExecute_Error(t *testing.T) {

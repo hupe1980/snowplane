@@ -8,6 +8,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="self.name == oldSelf.name",message="spec.name is immutable (delete and recreate the resource to change)"
 // +kubebuilder:validation:XValidation:rule="self.asReplicaOf == oldSelf.asReplicaOf",message="spec.asReplicaOf is immutable (delete and recreate the resource to change)"
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.useRole) == has(self.useRole) && (!has(self.useRole) || self.useRole == oldSelf.useRole)",message="spec.useRole is immutable (delete and recreate the resource to change)"
+// +kubebuilder:validation:XValidation:rule="!has(self.deletionPolicy) || self.deletionPolicy == 'Orphan'",message="Only Orphan is supported because dropping this parent can remove retained objects"
 type SecondaryDatabaseSpec struct {
 	CommonSpec `json:",inline"`
 

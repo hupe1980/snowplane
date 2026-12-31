@@ -1,0 +1,26 @@
+{
+  "executionFrozen": true,
+  "writersFrozen": true,
+  "profileVerified": true,
+  "request": {
+    "account": "TEST123",
+    "region": "AWS_EU_CENTRAL_1",
+    "database": "MY_DATABASE",
+    "schema": "MY_SCHEMA",
+    "project": "ORDERS",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "projectDirectory": "orders",
+    "profile": "orders_analytics",
+    "runtime": "1.12.3",
+    "target": "test",
+    "role": "ORDERS_DEPLOY",
+    "warehouse": "TEST_WH",
+    "autoCompile": false,
+    "defaultWriteback": false,
+    "externalAccessIntegrations": [],
+    "connection": "EXAMPLE-TEST",
+    "user": "ORDERS_CI",
+    "repository": "REPO",
+    "origin": "https://example.org/orders.git"
+  }
+}

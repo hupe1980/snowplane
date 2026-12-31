@@ -51,7 +51,7 @@ func TestAccountRoleAssignment_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.AccountRoleAssignment{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.AccountRoleAssignment{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -118,7 +118,7 @@ func TestAccountRoleAssignment_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.AccountRoleAssignment{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.AccountRoleAssignment{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, revokeCalled.Load())
@@ -160,7 +160,7 @@ func TestDatabaseRoleAssignment_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.DatabaseRoleAssignment{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.DatabaseRoleAssignment{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -227,7 +227,7 @@ func TestDatabaseRoleAssignment_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.DatabaseRoleAssignment{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.DatabaseRoleAssignment{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, revokeCalled.Load())

@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block main %}
+<nav id="sidebar" class="mobile-links" aria-label="Mobile">{% include "links.html" %}</nav>
+<main id="main">
+<section class="hero"><div class="wrap split">
+  <div class="intro">
+    <div class="eyebrow"><span class="pulse"></span>Open source Kubernetes operator</div>
+    <h1>Manage Snowflake <br>with <span>Kubernetes.</span></h1>
+    <p>Define databases, warehouses and grants in YAML. Snowplane applies your changes, checks for drift and reports status in Kubernetes.</p>
+    <div class="buttons">
+      <a class="btn primary-btn" href="{{ get_url(path='@/getting-started.md') | safe }}">Get started {% include "arrow.html" %}</a>
+      <a class="btn" href="{{ get_url(path='@/api-reference.md') | safe }}">Explore the API</a>
+    </div>
+  </div>
+  <div class="art"><img src="{{ get_url(path='stack.svg') | safe }}" width="590" height="504" alt="Snowplane connects Kubernetes manifests to Snowflake objects" fetchpriority="high"></div>
+</div></section>
+
+<section class="demo"><div class="wrap split">
+  <div class="explain">
+    <div class="eyebrow">How it works</div>
+    <h2>What happens after <br>kubectl apply?</h2>
+    <p>Snowplane resolves the provider, checks the object in Snowflake and applies permitted changes. Inspect the result with kubectl.</p>
+    <div class="choices" aria-label="Example resource">
+    {% for kind in ["Database","Schema","Warehouse"] %}
+    <button aria-pressed="{% if loop.first %}true{% else %}false{% endif %}" data-example="{{ kind | lower }}">{{ kind }}</button>
+    {% endfor %}
+    </div>
+    <a class="text-link" href="{{ get_url(path='@/architecture.md') | safe }}">Read about reconciliation {% include "arrow.html" %}</a>
+  </div>
+  <div class="editor">
+  {% for kind in ["database","schema","warehouse"] %}
+    <div id="{{ kind }}" class="example" {% if not loop.first %}hidden{% endif %}>
+      <div class="file"><span aria-hidden="true">{ }</span> {{ kind }}.yaml</div>
+      {% set sample = load_data(path="static/examples/" ~ kind ~ ".yaml",format="plain") %}
+      {{ ("```yaml\n" ~ sample ~ "\n```") | markdown | safe }}
+    </div>
+  {% endfor %}
+  </div>
+</div></section>
+
+<section class="wrap benefits">
+<div class="eyebrow">Control over changes</div>
+<h2>Decide what Snowplane manages.</h2>
+<div class="feature-grid">
+  <a href="{{ get_url(path='@/annotations.md') | safe }}"><svg viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><h3>Observe before adopting</h3><p>Inspect a live database without taking ownership. Adopt it when you’re ready to manage changes.</p><span>Management policies {% include "arrow.html" %}</span></a>
+  <a href="{{ get_url(path='@/drift-detection.md') | safe }}"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 0 1 15-2l1 2m0-6v6h-6M20 14a8 8 0 0 1-15 2l-1-2m0 6v-6h6"/></svg><h3>Respond to drift</h3><p>Choose whether to report an external change or correct it automatically on supported fields.</p><span>Drift detection {% include "arrow.html" %}</span></a>
+  <a href="{{ get_url(path='@/enterprise-multi-tenancy.md') | safe }}"><svg viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5Z M8.5 12l2.5 2.5 5-5"/></svg><h3>Separate team access</h3><p>Connect each team to a dedicated provider and restrict which namespaces and roles it can use.</p><span>Multi-tenancy {% include "arrow.html" %}</span></a>
+</div>
+</section>
+<section class="questions wrap" id="faq"><h2>Common questions</h2>
+  <div>
+  {% for item in section.extra.faq %}
+    <details{% if loop.first %} open{% endif %}>
+      <summary>{{ item.question }}</summary>
+      <p>{{ item.answer | markdown(inline=true) | safe }}
+        <a href="{{ get_url(path='@/' ~ item.guide ~ '.md') | safe }}">{{ item.label }}</a>{% if item.guide == 'gitops-argocd' %} · <a href="{{ get_url(path='@/gitops-flux.md') | safe }}">Flux</a>{% endif %}
+      </p>
+    </details>
+  {% endfor %}
+  </div>
+</section>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"FAQPage","url":{{ section.permalink | json_encode | safe }},
+ "mainEntity":[{% for item in section.extra.faq %}
+  {"@type":"Question","name":{{ item.question | json_encode | safe }},"acceptedAnswer":{"@type":"Answer","text":{{ item.answer | markdown(inline=true) | striptags | json_encode | safe }}}}{% if not loop.last %},{% endif %}
+ {% endfor %}]}
+</script>
+</main>
+{% endblock main %}

@@ -1,0 +1,25 @@
+{
+  "reviewID": "sales-42",
+  "approvedAt": 1800000000,
+  "expiresAt": 1800003600,
+  "uid": "replace-with-app-uid",
+  "generation": 1,
+  "providerUID": "replace-with-provider-uid",
+  "providerGeneration": 1,
+  "credentialVersion": "replace-with-verified-version",
+  "scope": {
+    "account": "PREVIEW123",
+    "region": "AWS_EU_CENTRAL_1",
+    "database": "SANDBOX",
+    "schema": "APPS",
+    "app": "SALES_PREVIEW",
+    "warehouse": "PREVIEW_WH",
+    "mainFile": "App.py",
+    "owner": "PREVIEW_OWNER",
+    "inspector": "PREVIEW_INSPECTOR",
+    "viewerRole": "PREVIEW_VIEWER",
+    "viewerUser": "SALES_TESTER",
+    "fixture": "sales-sanitized-42",
+    "artifactSHA256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+}

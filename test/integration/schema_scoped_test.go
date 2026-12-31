@@ -15,7 +15,6 @@ import (
 	"github.com/hupe1980/snowplane/internal/utils/conditions"
 )
 
-
 // ---------------------------------------------------------------------------
 // Secret tests
 // ---------------------------------------------------------------------------
@@ -23,9 +22,8 @@ import (
 func TestSecretWithAuthorizationCodeGrant_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"sacg-db", "SACG_DB", "sacg-schema", "SACG_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -50,7 +48,7 @@ func TestSecretWithAuthorizationCodeGrant_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.SecretWithAuthorizationCodeGrant{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.SecretWithAuthorizationCodeGrant{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -67,9 +65,8 @@ func TestSecretWithAuthorizationCodeGrant_CreateLifecycle(t *testing.T) {
 func TestSecretWithBasicAuthentication_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"sba-db", "SBA_DB", "sba-schema", "SBA_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -94,7 +91,7 @@ func TestSecretWithBasicAuthentication_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.SecretWithBasicAuthentication{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.SecretWithBasicAuthentication{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -111,9 +108,8 @@ func TestSecretWithBasicAuthentication_CreateLifecycle(t *testing.T) {
 func TestSecretWithClientCredentials_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"scc-db", "SCC_DB", "scc-schema", "SCC_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -138,7 +134,7 @@ func TestSecretWithClientCredentials_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.SecretWithClientCredentials{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.SecretWithClientCredentials{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -155,9 +151,8 @@ func TestSecretWithClientCredentials_CreateLifecycle(t *testing.T) {
 func TestSecretWithGenericString_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"sgs-db", "SGS_DB", "sgs-schema", "SGS_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -182,7 +177,7 @@ func TestSecretWithGenericString_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.SecretWithGenericString{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.SecretWithGenericString{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -196,7 +191,6 @@ func TestSecretWithGenericString_CreateLifecycle(t *testing.T) {
 	}, defaultTimeout, defaultInterval, "SecretWithGenericString should become Ready")
 }
 
-
 // ---------------------------------------------------------------------------
 // Stream tests
 // ---------------------------------------------------------------------------
@@ -204,9 +198,8 @@ func TestSecretWithGenericString_CreateLifecycle(t *testing.T) {
 func TestStreamOnDirectoryTable_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"sdt-db", "SDT_DB", "sdt-schema", "SDT_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -231,7 +224,7 @@ func TestStreamOnDirectoryTable_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.StreamOnDirectoryTable{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.StreamOnDirectoryTable{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -248,9 +241,8 @@ func TestStreamOnDirectoryTable_CreateLifecycle(t *testing.T) {
 func TestStreamOnDynamicTable_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"sdyn-db", "SDYN_DB", "sdyn-schema", "SDYN_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -275,7 +267,7 @@ func TestStreamOnDynamicTable_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.StreamOnDynamicTable{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.StreamOnDynamicTable{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -292,9 +284,8 @@ func TestStreamOnDynamicTable_CreateLifecycle(t *testing.T) {
 func TestStreamOnExternalTable_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"set-db", "SET_DB", "set-schema", "SET_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -319,7 +310,7 @@ func TestStreamOnExternalTable_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.StreamOnExternalTable{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.StreamOnExternalTable{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -336,9 +327,8 @@ func TestStreamOnExternalTable_CreateLifecycle(t *testing.T) {
 func TestStreamOnTable_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"st-db", "ST_DB", "st-schema", "ST_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -363,7 +353,7 @@ func TestStreamOnTable_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.StreamOnTable{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.StreamOnTable{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -380,9 +370,8 @@ func TestStreamOnTable_CreateLifecycle(t *testing.T) {
 func TestStreamOnView_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"sv-db", "SV_DB", "sv-schema", "SV_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -407,7 +396,7 @@ func TestStreamOnView_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.StreamOnView{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.StreamOnView{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -421,7 +410,6 @@ func TestStreamOnView_CreateLifecycle(t *testing.T) {
 	}, defaultTimeout, defaultInterval, "StreamOnView should become Ready")
 }
 
-
 // ---------------------------------------------------------------------------
 // Other schema-scoped resources
 // ---------------------------------------------------------------------------
@@ -429,9 +417,8 @@ func TestStreamOnView_CreateLifecycle(t *testing.T) {
 func TestExternalTable_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"ext-db", "EXT_DB", "ext-schema", "EXT_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -456,7 +443,7 @@ func TestExternalTable_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ExternalTable{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ExternalTable{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -473,9 +460,8 @@ func TestExternalTable_CreateLifecycle(t *testing.T) {
 func TestMaterializedView_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"mv-db", "MV_DB", "mv-schema", "MV_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -500,7 +486,7 @@ func TestMaterializedView_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.MaterializedView{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.MaterializedView{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -517,9 +503,8 @@ func TestMaterializedView_CreateLifecycle(t *testing.T) {
 func TestNetworkRule_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"nr-db", "NR_DB", "nr-schema", "NR_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -544,7 +529,7 @@ func TestNetworkRule_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.NetworkRule{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.NetworkRule{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -561,9 +546,8 @@ func TestNetworkRule_CreateLifecycle(t *testing.T) {
 func TestSequence_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"seq-db", "SEQ_DB", "seq-schema", "SEQ_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -588,7 +572,7 @@ func TestSequence_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.Sequence{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.Sequence{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})

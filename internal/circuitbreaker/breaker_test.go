@@ -395,3 +395,23 @@ func TestBreaker_ProbeTimeout_DefaultsTo30s(t *testing.T) {
 	cb := New(Options{FailureThreshold: 5})
 	assert.Equal(t, 30*time.Second, cb.opts.ProbeTimeout)
 }
+
+func TestCancelProbePreservesFailuresAndReleasesProbe(t *testing.T) {
+	t.Parallel()
+	cb := New(Options{FailureThreshold: 1, ResetTimeout: time.Second})
+	now := time.Now()
+	cb.now = func() time.Time { return now }
+	cb.RecordFailure("one")
+	cb.CancelProbe("one")
+	require.ErrorIs(t, cb.Allow("one"), ErrCircuitOpen)
+	now = now.Add(time.Second)
+	require.NoError(t, cb.Allow("one"))
+	require.ErrorIs(t, cb.Allow("one"), ErrCircuitOpen)
+	cb.CancelProbe("one")
+	require.Equal(t, StateHalfOpen, cb.State("one"))
+	require.Equal(t, 1, cb.ConsecutiveFailures("one"))
+	require.NoError(t, cb.Allow("one"))
+	require.ErrorIs(t, cb.Allow("one"), ErrCircuitOpen)
+	cb.RecordSuccess("one")
+	require.Equal(t, StateClosed, cb.State("one"))
+}

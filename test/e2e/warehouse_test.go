@@ -50,6 +50,9 @@ func TestWarehouse_FullLifecycle(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return !sfExists(t, "WAREHOUSES", sfName)
 	}, defaultTimeout, defaultInterval, "warehouse should be dropped")
+	if !t.Failed() {
+		require.NoError(t, liveRun.Record("removed", "warehouses", sfName))
+	}
 }
 
 func TestWarehouse_DeleteWithOrphanPolicy(t *testing.T) {

@@ -75,7 +75,8 @@ type DynamicTableSpec struct {
 	SchemaName *string `json:"schemaName,omitempty"`
 
 	// Query is the SQL query that defines the dynamic table content.
-	// This is the AS clause of CREATE DYNAMIC TABLE. Changes are applied via CREATE OR ALTER.
+	// Supply only the AS query. Changing it requires managementPolicies.createOrAlter
+	// and can reinitialize the table.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=65536
 	Query string `json:"query"`
@@ -184,6 +185,10 @@ type DynamicTableStatus struct {
 
 	// SchemaName is the parent Snowflake schema name.
 	SchemaName string `json:"schemaName,omitempty"`
+
+	// QueryHash tracks the desired query at creation, adoption or the last
+	// successful definition update. SHOW returns the entire DDL.
+	QueryHash string `json:"queryHash,omitempty"`
 
 	// WarehouseName is the resolved Snowflake warehouse name.
 	WarehouseName string `json:"warehouseName,omitempty"`

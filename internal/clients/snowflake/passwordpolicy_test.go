@@ -21,7 +21,7 @@ func TestBuildCreatePasswordPolicySQL(t *testing.T) {
 		}
 		got, err := buildCreatePasswordPolicySQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE PASSWORD POLICY IF NOT EXISTS "DB"."SCH"."MY_POLICY"`)
+		assert.Contains(t, got, `CREATE PASSWORD POLICY "DB"."SCH"."MY_POLICY"`)
 	})
 
 	t.Run("WithAllFields", func(t *testing.T) {

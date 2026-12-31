@@ -3,8 +3,10 @@ package snowflake
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	v1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
@@ -34,15 +36,43 @@ type CreateStreamlitOptions struct {
 	ExternalAccessIntegrations []string
 }
 
-// Validate checks the CreateStreamlitOptions for validity.
-func (o *CreateStreamlitOptions) Validate() error {
-	var errs []error
+var (
+	streamlitIntegration = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]{0,254}$`)
+	streamlitStagePath   = regexp.MustCompile(`^@[^/?#~%:][^?#:]*$`)
+	streamlitCommit      = regexp.MustCompile(`^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$`)
+)
 
-	if !ValidObjectIdentifier(o.Name) {
-		errs = append(errs, fmt.Errorf("streamlit name is required"))
+func validateStreamlitIntegrations(names []string) error {
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if !streamlitIntegration.MatchString(name) || seen[name] {
+			return fmt.Errorf("expected unique simple integration names")
+		}
+		seen[name] = true
 	}
+	return nil
+}
 
-	return errors.Join(errs...)
+func validateStreamlitEntry(file *string) error {
+	if file != nil && (strings.TrimSpace(*file) == "" || *file == "." || *file == ".." ||
+		strings.ContainsAny(*file, "/\\:?#\r\n")) {
+		return fmt.Errorf("mainFile must be a filename at the root of the warehouse app")
+	}
+	return nil
+}
+
+// Validate checks a warehouse application without echoing its source.
+func (o *CreateStreamlitOptions) Validate() error {
+	if !ValidObjectIdentifier(o.Name) {
+		return fmt.Errorf("streamlit name is required")
+	}
+	if o.From != nil && (!streamlitStagePath.MatchString(*o.From) || strings.ContainsAny(*o.From, "\r\n")) {
+		return fmt.Errorf("from must reference an internal named stage")
+	}
+	if err := validateStreamlitIntegrations(o.ExternalAccessIntegrations); err != nil {
+		return err
+	}
+	return validateStreamlitEntry(o.MainFile)
 }
 
 // AlterStreamlitOptions holds the parameters for altering a Streamlit.
@@ -74,7 +104,15 @@ func (o *AlterStreamlitOptions) Validate() error {
 		return fmt.Errorf("streamlit name is required")
 	}
 
-	return nil
+	if o.ExternalAccessIntegrations != nil {
+		if len(*o.ExternalAccessIntegrations) == 0 {
+			return fmt.Errorf("use UNSET to remove integrations")
+		}
+		if err := validateStreamlitIntegrations(*o.ExternalAccessIntegrations); err != nil {
+			return err
+		}
+	}
+	return validateStreamlitEntry(o.MainFile)
 }
 
 // HasChanges reports whether any fields are set for alteration.
@@ -176,10 +214,25 @@ func buildAlterStreamlitStatements(opts AlterStreamlitOptions) ([]string, error)
 		stmts = append(stmts, stmt)
 	}
 
-	// UNSET fields.
+	// Only these resettable properties are managed by this adapter.
 	for _, field := range opts.UnsetFields {
-		stmt := fmt.Sprintf("ALTER STREAMLIT %s UNSET %s", fqn, field)
-		stmts = append(stmts, stmt)
+		var conflict bool
+		switch field {
+		case "COMMENT":
+			conflict = opts.Comment != nil
+		case "TITLE":
+			conflict = opts.Title != nil
+		case "EXTERNAL_ACCESS_INTEGRATIONS":
+			conflict = opts.ExternalAccessIntegrations != nil
+		default:
+			return nil, fmt.Errorf("unsupported Streamlit property reset")
+		}
+		if conflict {
+			return nil, fmt.Errorf("cannot set and unset the same Streamlit property")
+		}
+	}
+	if len(opts.UnsetFields) > 0 {
+		stmts = append(stmts, "ALTER STREAMLIT "+fqn+" UNSET "+strings.Join(opts.UnsetFields, ", "))
 	}
 
 	return stmts, nil
@@ -273,7 +326,7 @@ func (c *StreamlitClient) ShowByID(ctx context.Context, name SchemaObjectIdentif
 	}
 	defer closeRows(rows)
 
-	return scanStreamlitShowOutput(rows, name.Name())
+	return scanStreamlitShowOutput(rows, name)
 }
 
 // Describe queries DESCRIBE STREAMLIT.
@@ -309,18 +362,24 @@ func (c *StreamlitClient) Observe(ctx context.Context, name SchemaObjectIdentifi
 
 	desc, err := c.Describe(ctx, name)
 	if err != nil {
-		// Non-fatal: DESCRIBE may fail due to permissions, still return SHOW data.
+		// The role may see the object without access to its metadata.
+		// Preserve SHOW data and let the adapter clear any previous evidence.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return obs, nil
 	}
-
+	if desc.Name != name.Name() {
+		return nil, fmt.Errorf("%w: unexpected Streamlit identity", ErrInconclusiveObservation)
+	}
 	obs.DescribeOutput = desc
 
 	return obs, nil
 }
 
 // scanStreamlitShowOutput scans SHOW STREAMLITS results for a matching row.
-func scanStreamlitShowOutput(rows *sql.Rows, name string) (*v1alpha1.StreamlitShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.StreamlitShowOutput, error) {
+func scanStreamlitShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.StreamlitShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.StreamlitShowOutput, error) {
 		return &v1alpha1.StreamlitShowOutput{
 			CreatedOn:      m["created_on"],
 			Name:           m["name"],
@@ -330,52 +389,127 @@ func scanStreamlitShowOutput(rows *sql.Rows, name string) (*v1alpha1.StreamlitSh
 			Comment:        m["comment"],
 			Owner:          m["owner"],
 			QueryWarehouse: m["query_warehouse"],
-			URLID:          m["url_id"],
 			OwnerRoleType:  m["owner_role_type"],
 		}, nil
 	})
 }
 
-// scanStreamlitDescribeOutput scans DESCRIBE STREAMLIT results.
+// scanStreamlitDescribeOutput projects an allowlist of public metadata.
+// An absent, NULL or empty location has no documented absence guarantee.
+// The last Git revision is historical. Live files are independently writable.
 func scanStreamlitDescribeOutput(rows *sql.Rows) (*v1alpha1.StreamlitDescribeOutput, error) {
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, fmt.Errorf("getting columns: %w", err)
+		return nil, fmt.Errorf("reading Streamlit metadata: %w", err)
 	}
-
-	result := &v1alpha1.StreamlitDescribeOutput{}
-
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("scanning describe output: %w", err)
+			return nil, err
 		}
-
-		return result, nil
+		return nil, fmt.Errorf("%w: missing Streamlit metadata", ErrInconclusiveObservation)
 	}
-
-	// Build a map from column name → value using sql.NullString for safety.
 	values := make([]sql.NullString, len(cols))
-	ptrs := make([]interface{}, len(cols))
-
+	ptrs := make([]any, len(cols))
 	for i := range values {
 		ptrs[i] = &values[i]
 	}
-
 	if err := rows.Scan(ptrs...); err != nil {
-		return nil, fmt.Errorf("scanning describe row: %w", err)
+		return nil, fmt.Errorf("%w: unreadable Streamlit metadata", ErrInconclusiveObservation)
+	}
+	if rows.Next() || rows.Err() != nil || rows.NextResultSet() {
+		return nil, fmt.Errorf("%w: expected one complete Streamlit description", ErrInconclusiveObservation)
 	}
 
-	m := make(map[string]string, len(cols))
+	result := &v1alpha1.StreamlitDescribeOutput{
+		VersionState: v1alpha1.StreamlitVersionUnknown,
+		Runtime:      v1alpha1.StreamlitRuntimeUnknown,
+	}
+	legacy := false
+	var integrations, secrets string
+	seen := make(map[string]bool, len(cols))
 	for i, col := range cols {
-		m[strings.ToLower(col)] = values[i].String
+		key := strings.ToLower(col)
+		if seen[key] {
+			return nil, fmt.Errorf("%w: duplicate Streamlit metadata column", ErrInconclusiveObservation)
+		}
+		seen[key] = true
+		v := values[i].String
+		switch key {
+		case "title":
+			result.Title = v
+		case "main_file":
+			if !strings.Contains(v, "://") {
+				result.MainFile = v
+			}
+		case "query_warehouse":
+			result.QueryWarehouse = v
+		case "name":
+			result.Name = v
+		case "comment":
+			result.Comment = v
+		case "external_access_integrations":
+			integrations = strings.TrimSpace(v)
+		case "external_access_secrets":
+			secrets = strings.TrimSpace(v)
+		case "root_location":
+			legacy = strings.TrimSpace(v) != "" && !strings.EqualFold(strings.TrimSpace(v), "NULL")
+		case "runtime_name":
+			switch {
+			case v == "SYSTEM$WAREHOUSE_RUNTIME":
+				result.Runtime = v1alpha1.StreamlitRuntimeWarehouse
+			case strings.HasPrefix(v, "SYSTEM$ST_CONTAINER_RUNTIME_"):
+				result.Runtime = v1alpha1.StreamlitRuntimeContainer
+			}
+		case "last_version_git_commit_hash":
+			if streamlitCommit.MatchString(v) {
+				result.LastVersionGitCommitHash = v
+			}
+		case "live_version_location_uri":
+			if location := strings.TrimSpace(v); location != "" && !strings.EqualFold(location, "NULL") {
+				result.VersionState = v1alpha1.StreamlitLivePresent
+			}
+		}
+	}
+	result.ExternalAccessState, result.ExternalAccessIntegrations = streamlitAccess(integrations, secrets)
+	if legacy {
+		result.Runtime = v1alpha1.StreamlitRuntimeLegacyRoot
+		result.VersionState = v1alpha1.StreamlitVersionUnknown
+		result.LastVersionGitCommitHash = ""
+	}
+	return result, nil
+}
+
+// streamlitAccess accepts explicit empty collections as evidence of absence.
+// SQL NULL, unsupported identifiers and missing columns must never authorize cleanup.
+func streamlitAccess(integrations, secrets string) (v1alpha1.StreamlitAccessState, []string) {
+	if secrets == "" || (secrets[0] != '[' && secrets[0] != '{') || !json.Valid([]byte(secrets)) {
+		return v1alpha1.StreamlitAccessUnknown, nil
+	}
+	if strings.TrimSpace(secrets[1:len(secrets)-1]) != "" {
+		return v1alpha1.StreamlitAccessSecrets, nil
 	}
 
-	result.Title = m["title"]
-	result.MainFile = m["main_file"]
-	result.QueryWarehouse = m["query_warehouse"]
-	result.Name = m["name"]
-	result.Comment = m["comment"]
-	result.ExternalAccessIntegrations = m["external_access_integrations"]
-
-	return result, nil
+	var names []string
+	if strings.HasPrefix(integrations, "[") {
+		if json.Unmarshal([]byte(integrations), &names) != nil {
+			return v1alpha1.StreamlitAccessUnknown, nil
+		}
+	} else {
+		// Some drivers return a comma-separated identifier list.
+		if integrations == "" || strings.EqualFold(integrations, "NULL") {
+			return v1alpha1.StreamlitAccessUnknown, nil
+		}
+		names = strings.Split(integrations, ",")
+		for i := range names {
+			names[i] = strings.TrimSpace(names[i])
+		}
+	}
+	if len(names) == 0 {
+		return v1alpha1.StreamlitAccessNone, nil
+	}
+	if validateStreamlitIntegrations(names) != nil {
+		return v1alpha1.StreamlitAccessUnknown, nil
+	}
+	slices.Sort(names)
+	return v1alpha1.StreamlitAccessIntegrations, names
 }

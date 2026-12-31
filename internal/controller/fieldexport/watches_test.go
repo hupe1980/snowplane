@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -424,4 +425,18 @@ func TestSourceResourceTypes_MatchesValidKinds(t *testing.T) {
 	assert.Equal(t, len(snowplanev1alpha1.ValidFieldExportSourceKinds), len(watchedKinds),
 		"sourceResourceTypes() should have exactly %d entries, got %d",
 		len(snowplanev1alpha1.ValidFieldExportSourceKinds), len(watchedKinds))
+}
+
+func TestSourceReadyRequiresCurrentNonDeletingStatus(t *testing.T) {
+	t.Parallel()
+	src := &unstructured.Unstructured{}
+	src.SetGeneration(2)
+	ready := map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}
+	src.Object["status"] = map[string]any{"conditions": []any{ready}}
+	require.False(t, isSourceReady(src))
+	ready["observedGeneration"] = int64(2)
+	require.True(t, isSourceReady(src))
+	now := metav1.Now()
+	src.SetDeletionTimestamp(&now)
+	require.False(t, isSourceReady(src))
 }

@@ -18,9 +18,8 @@ import (
 func TestPasswordPolicy_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"pp-db", "PP_DB", "pp-schema", "PP_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -51,7 +50,7 @@ func TestPasswordPolicy_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.PasswordPolicy{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.PasswordPolicy{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -74,9 +73,8 @@ func TestPasswordPolicy_CreateLifecycle(t *testing.T) {
 func TestPasswordPolicy_DeleteWithOrphanPolicy(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"pp-orphan-db", "PP_ORPHAN_DB", "pp-orphan-schema", "PP_ORPHAN_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -121,7 +119,7 @@ func TestPasswordPolicy_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.PasswordPolicy{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.PasswordPolicy{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

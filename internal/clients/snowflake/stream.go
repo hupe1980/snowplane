@@ -225,7 +225,7 @@ func (s *StreamClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier
 	}
 	defer closeRows(rows)
 
-	return scanStreamShowOutput(rows, name.Name())
+	return scanStreamShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a StreamObservation.
@@ -246,8 +246,8 @@ func (s *StreamClient) Observe(ctx context.Context, name SchemaObjectIdentifier)
 }
 
 // scanStreamShowOutput scans SHOW STREAMS results for a matching row.
-func scanStreamShowOutput(rows *sql.Rows, name string) (*v1alpha1.StreamShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.StreamShowOutput, error) {
+func scanStreamShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.StreamShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.StreamShowOutput, error) {
 		return &v1alpha1.StreamShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

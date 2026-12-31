@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +16,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
+	api "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
 	accountrolectl "github.com/hupe1980/snowplane/internal/controller/accountrole"
@@ -57,6 +60,8 @@ import (
 	procedurepythonctl "github.com/hupe1980/snowplane/internal/controller/procedurepython"
 	procedurescalactl "github.com/hupe1980/snowplane/internal/controller/procedurescala"
 	proceduresqlctl "github.com/hupe1980/snowplane/internal/controller/proceduresql"
+	providerconfigctl "github.com/hupe1980/snowplane/internal/controller/providerconfig"
+	"github.com/hupe1980/snowplane/internal/controller/reconciler"
 	resourcemonitorctl "github.com/hupe1980/snowplane/internal/controller/resourcemonitor"
 	roleassignmentctl "github.com/hupe1980/snowplane/internal/controller/roleassignment"
 	rowaccesspolicyctl "github.com/hupe1980/snowplane/internal/controller/rowaccesspolicy"
@@ -84,8 +89,10 @@ import (
 	userctl "github.com/hupe1980/snowplane/internal/controller/user"
 	viewctl "github.com/hupe1980/snowplane/internal/controller/view"
 	warehousectl "github.com/hupe1980/snowplane/internal/controller/warehouse"
+	"github.com/hupe1980/snowplane/internal/provider"
 	"github.com/hupe1980/snowplane/internal/ratelimit"
 	"github.com/hupe1980/snowplane/internal/testutil"
+	"github.com/hupe1980/snowplane/internal/utils/conditions"
 )
 
 // Package-level state shared across all integration tests.
@@ -165,7 +172,7 @@ var (
 
 const (
 	defaultTimeout  = 30 * time.Second
-	defaultInterval = 250 * time.Millisecond
+	defaultInterval = 50 * time.Millisecond
 	neverDuration   = 3 * time.Second
 	testNamespace   = "default"
 )
@@ -200,17 +207,26 @@ func TestMain(m *testing.M) {
 		panic("failed to create test ProviderConfig: " + err.Error())
 	}
 
-	// envtest doesn't run controllers — manually set Ready condition on PC.
-	pc.Status.Conditions = testutil.NewTestPC(testNamespace).Status.Conditions
-	if err := k8sClient.Status().Update(ctx, pc); err != nil {
-		panic("failed to update ProviderConfig status: " + err.Error())
-	}
-
 	secret := testutil.NewTestSecret(testNamespace)
 	if err := k8sClient.Create(ctx, secret); err != nil {
 		panic("failed to create test secret: " + err.Error())
 	}
 
+	setTestCredentialVersion(pc)
+	// envtest doesn't run controllers — manually set Ready condition on PC.
+	conditions.SetReady(pc, "test connection verified")
+	pc.Status.ObservedGeneration = pc.Generation
+	pc.Status.Identity = &api.ProviderIdentity{Account: "acct", Region: "us-east-1"}
+	if err := k8sClient.Status().Update(ctx, pc); err != nil {
+		panic("failed to update ProviderConfig status: " + err.Error())
+	}
+
+	workloadSecret := testutil.NewTestSecret(testNamespace)
+	workloadSecret.Name = "workload-credentials"
+	workloadSecret.Data = map[string][]byte{"payload": []byte("test-workload-value")}
+	if err := k8sClient.Create(ctx, workloadSecret); err != nil {
+		panic(err)
+	}
 	// Create the controller manager with mock Snowflake services.
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: scheme,
@@ -225,10 +241,17 @@ func TestMain(m *testing.M) {
 		panic("failed to create manager: " + err.Error())
 	}
 
+	if err := providerconfigctl.IndexProviderReferences(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		panic("failed to index provider references: " + err.Error())
+	}
+
 	// Build a ClientFactory that returns our mock client.
 	factory := clientfactory.NewTestClientFactoryWithFn(
-		func(_ context.Context, _ snowflake.Config) (clientfactory.SnowflakeClient, error) {
-			return &mockSnowflakeClient{}, nil
+		func(_ context.Context, cfg snowflake.Config) (clientfactory.SnowflakeClient, error) {
+			if cfg.Account == "example-sandbox" {
+				return &previewTestClient{}, nil
+			}
+			return &verifiedTestClient{}, nil
 		},
 	)
 
@@ -244,6 +267,9 @@ func TestMain(m *testing.M) {
 		}
 	}()
 
+	// Exercise the same uncached policy checks and Lease reservations as the manager.
+	setup := reconciler.SetupConfig{Manager: mgr, ClaimNamespace: testNamespace, RequeueInterval: 500 * time.Millisecond, MaxConcurrentReconciles: 1, AlphaEnabled: true}
+
 	// --- Database controller ---
 	dbMockSvc = &mockDatabaseService{}
 
@@ -253,9 +279,12 @@ func TestMain(m *testing.M) {
 
 	dbReconciler := database.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, dbServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true) // Fast requeue for tests.
+	)
 
-	if err := dbReconciler.SetupWithManager(mgr, 1); err != nil {
+	// A separate manager owns the peer namespace in the cross-manager test.
+	dbSetup := setup
+	dbSetup.ShardPredicate = predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetNamespace() != peerNamespace })
+	if err := dbReconciler.Setup(dbSetup); err != nil {
 		panic("failed to setup database controller: " + err.Error())
 	}
 
@@ -268,9 +297,9 @@ func TestMain(m *testing.M) {
 
 	schemaReconciler := schemactl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, schemaServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := schemaReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := schemaReconciler.Setup(setup); err != nil {
 		panic("failed to setup schema controller: " + err.Error())
 	}
 
@@ -283,9 +312,9 @@ func TestMain(m *testing.M) {
 
 	tableReconciler := tablectl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, tableServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := tableReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := tableReconciler.Setup(setup); err != nil {
 		panic("failed to setup table controller: " + err.Error())
 	}
 
@@ -298,9 +327,9 @@ func TestMain(m *testing.M) {
 
 	viewReconciler := viewctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, viewServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := viewReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := viewReconciler.Setup(setup); err != nil {
 		panic("failed to setup view controller: " + err.Error())
 	}
 
@@ -313,9 +342,14 @@ func TestMain(m *testing.M) {
 
 	warehouseReconciler := warehousectl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, warehouseServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := warehouseReconciler.SetupWithManager(mgr, 1); err != nil {
+	// Account-boundary tests drive their own warehouse controller.
+	warehouseSetup := setup
+	warehouseSetup.ShardPredicate = predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return !strings.HasPrefix(obj.GetNamespace(), rolloutPrefix)
+	})
+	if err := warehouseReconciler.Setup(warehouseSetup); err != nil {
 		panic("failed to setup warehouse controller: " + err.Error())
 	}
 
@@ -328,9 +362,9 @@ func TestMain(m *testing.M) {
 
 	userReconciler := userctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, userServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := userReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := userReconciler.Setup(setup); err != nil {
 		panic("failed to setup user controller: " + err.Error())
 	}
 
@@ -343,9 +377,9 @@ func TestMain(m *testing.M) {
 
 	accountRoleReconciler := accountrolectl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, accountRoleServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := accountRoleReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := accountRoleReconciler.Setup(setup); err != nil {
 		panic("failed to setup accountrole controller: " + err.Error())
 	}
 
@@ -358,9 +392,9 @@ func TestMain(m *testing.M) {
 
 	databaseRoleReconciler := databaserolectl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, databaseRoleServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := databaseRoleReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := databaseRoleReconciler.Setup(setup); err != nil {
 		panic("failed to setup databaserole controller: " + err.Error())
 	}
 
@@ -373,9 +407,9 @@ func TestMain(m *testing.M) {
 
 	grantReconciler := grantctl.NewGrantPrivilegesToAccountRoleReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, grantServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := grantReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := grantReconciler.Setup(setup); err != nil {
 		panic("failed to setup grant controller: " + err.Error())
 	}
 
@@ -385,7 +419,7 @@ func TestMain(m *testing.M) {
 		recorder,
 	)
 
-	if err := fieldExportReconciler.SetupWithManager(mgr, 1, nil); err != nil {
+	if err := fieldExportReconciler.SetupWithManager(mgr, 1, nil, true); err != nil {
 		panic("failed to setup fieldexport controller: " + err.Error())
 	}
 
@@ -398,9 +432,9 @@ func TestMain(m *testing.M) {
 
 	alertReconciler := alertctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, alertServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := alertReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := alertReconciler.Setup(setup); err != nil {
 		panic("failed to setup alert controller: " + err.Error())
 	}
 
@@ -413,9 +447,9 @@ func TestMain(m *testing.M) {
 
 	taskReconciler := taskctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, taskServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := taskReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := taskReconciler.Setup(setup); err != nil {
 		panic("failed to setup task controller: " + err.Error())
 	}
 
@@ -428,9 +462,9 @@ func TestMain(m *testing.M) {
 
 	dynamicTableReconciler := dynamictablectl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, dynamicTableServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := dynamicTableReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := dynamicTableReconciler.Setup(setup); err != nil {
 		panic("failed to setup dynamictable controller: " + err.Error())
 	}
 
@@ -443,9 +477,9 @@ func TestMain(m *testing.M) {
 
 	networkPolicyReconciler := networkpolicyctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, networkPolicyServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := networkPolicyReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := networkPolicyReconciler.Setup(setup); err != nil {
 		panic("failed to setup networkpolicy controller: " + err.Error())
 	}
 
@@ -458,9 +492,9 @@ func TestMain(m *testing.M) {
 
 	maskingPolicyReconciler := maskingpolicyctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, maskingPolicyServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := maskingPolicyReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := maskingPolicyReconciler.Setup(setup); err != nil {
 		panic("failed to setup maskingpolicy controller: " + err.Error())
 	}
 
@@ -473,9 +507,9 @@ func TestMain(m *testing.M) {
 
 	authenticationPolicyReconciler := authenticationpolicyctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, authenticationPolicyServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := authenticationPolicyReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := authenticationPolicyReconciler.Setup(setup); err != nil {
 		panic("failed to setup authenticationpolicy controller: " + err.Error())
 	}
 
@@ -488,9 +522,9 @@ func TestMain(m *testing.M) {
 
 	passwordPolicyReconciler := passwordpolicyctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, passwordPolicyServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := passwordPolicyReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := passwordPolicyReconciler.Setup(setup); err != nil {
 		panic("failed to setup passwordpolicy controller: " + err.Error())
 	}
 
@@ -503,9 +537,9 @@ func TestMain(m *testing.M) {
 
 	resourceMonitorReconciler := resourcemonitorctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, resourceMonitorServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := resourceMonitorReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := resourceMonitorReconciler.Setup(setup); err != nil {
 		panic("failed to setup resourcemonitor controller: " + err.Error())
 	}
 
@@ -518,9 +552,9 @@ func TestMain(m *testing.M) {
 
 	pipeReconciler := pipectl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, pipeServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := pipeReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := pipeReconciler.Setup(setup); err != nil {
 		panic("failed to setup pipe controller: " + err.Error())
 	}
 
@@ -533,9 +567,9 @@ func TestMain(m *testing.M) {
 
 	fileFormatReconciler := fileformatctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, fileFormatServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := fileFormatReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := fileFormatReconciler.Setup(setup); err != nil {
 		panic("failed to setup fileformat controller: " + err.Error())
 	}
 
@@ -548,9 +582,9 @@ func TestMain(m *testing.M) {
 
 	tagReconciler := tagctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, tagServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := tagReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := tagReconciler.Setup(setup); err != nil {
 		panic("failed to setup tag controller: " + err.Error())
 	}
 
@@ -563,9 +597,9 @@ func TestMain(m *testing.M) {
 
 	rowAccessPolicyReconciler := rowaccesspolicyctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, rowAccessPolicyServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := rowAccessPolicyReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := rowAccessPolicyReconciler.Setup(setup); err != nil {
 		panic("failed to setup rowaccesspolicy controller: " + err.Error())
 	}
 
@@ -578,9 +612,9 @@ func TestMain(m *testing.M) {
 
 	grantOwnershipReconciler := grantownershipctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, grantOwnershipServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := grantOwnershipReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := grantOwnershipReconciler.Setup(setup); err != nil {
 		panic("failed to setup grantownership controller: " + err.Error())
 	}
 
@@ -593,18 +627,18 @@ func TestMain(m *testing.M) {
 
 	accountRoleAssignmentReconciler := roleassignmentctl.NewAccountRoleAssignmentReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, roleAssignmentServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := accountRoleAssignmentReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := accountRoleAssignmentReconciler.Setup(setup); err != nil {
 		panic("failed to setup accountroleassignment controller: " + err.Error())
 	}
 
 	// --- DatabaseRoleAssignment controller ---
 	databaseRoleAssignmentReconciler := roleassignmentctl.NewDatabaseRoleAssignmentReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, roleAssignmentServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := databaseRoleAssignmentReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := databaseRoleAssignmentReconciler.Setup(setup); err != nil {
 		panic("failed to setup databaseroleassignment controller: " + err.Error())
 	}
 
@@ -617,9 +651,9 @@ func TestMain(m *testing.M) {
 
 	apiIntegrationReconciler := apiintegrationctl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, apiIntegrationServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := apiIntegrationReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := apiIntegrationReconciler.Setup(setup); err != nil {
 		panic("failed to setup apiintegration controller: " + err.Error())
 	}
 
@@ -632,9 +666,9 @@ func TestMain(m *testing.M) {
 
 	secondaryDatabaseReconciler := secondarydatabasectl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, secondaryDatabaseServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := secondaryDatabaseReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := secondaryDatabaseReconciler.Setup(setup); err != nil {
 		panic("failed to setup secondarydatabase controller: " + err.Error())
 	}
 
@@ -647,9 +681,9 @@ func TestMain(m *testing.M) {
 
 	sharedDatabaseReconciler := shareddatabasectl.NewReconcilerWithServiceFactory(
 		mgr.GetClient(), factory, recorder, rl, sharedDatabaseServiceFactory,
-	).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
+	)
 
-	if err := sharedDatabaseReconciler.SetupWithManager(mgr, 1); err != nil {
+	if err := sharedDatabaseReconciler.Setup(setup); err != nil {
 		panic("failed to setup shareddatabase controller: " + err.Error())
 	}
 
@@ -664,8 +698,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ functionjavactl.SnowflakeClient, _ string) (functionjavactl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := functionjavactl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := functionjavactl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup functionjava controller: " + err.Error())
 		}
 	}
@@ -677,8 +711,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ functionjavascriptctl.SnowflakeClient, _ string) (functionjavascriptctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := functionjavascriptctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := functionjavascriptctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup functionjavascript controller: " + err.Error())
 		}
 	}
@@ -690,8 +724,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ functionpythonctl.SnowflakeClient, _ string) (functionpythonctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := functionpythonctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := functionpythonctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup functionpython controller: " + err.Error())
 		}
 	}
@@ -703,8 +737,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ functionscalactl.SnowflakeClient, _ string) (functionscalactl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := functionscalactl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := functionscalactl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup functionscala controller: " + err.Error())
 		}
 	}
@@ -716,8 +750,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ functionsqlctl.SnowflakeClient, _ string) (functionsqlctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := functionsqlctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := functionsqlctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup functionsql controller: " + err.Error())
 		}
 	}
@@ -729,8 +763,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ procedurejavactl.SnowflakeClient, _ string) (procedurejavactl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := procedurejavactl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := procedurejavactl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup procedurejava controller: " + err.Error())
 		}
 	}
@@ -742,8 +776,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ procedurejavascriptctl.SnowflakeClient, _ string) (procedurejavascriptctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := procedurejavascriptctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := procedurejavascriptctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup procedurejavascript controller: " + err.Error())
 		}
 	}
@@ -755,8 +789,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ procedurepythonctl.SnowflakeClient, _ string) (procedurepythonctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := procedurepythonctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := procedurepythonctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup procedurepython controller: " + err.Error())
 		}
 	}
@@ -768,8 +802,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ procedurescalactl.SnowflakeClient, _ string) (procedurescalactl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := procedurescalactl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := procedurescalactl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup procedurescala controller: " + err.Error())
 		}
 	}
@@ -781,8 +815,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ proceduresqlctl.SnowflakeClient, _ string) (proceduresqlctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := proceduresqlctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := proceduresqlctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup proceduresql controller: " + err.Error())
 		}
 	}
@@ -794,8 +828,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ secretauthcodectl.SnowflakeClient, _ string) (secretauthcodectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := secretauthcodectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := secretauthcodectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup secretwithauthorizationcodegrant controller: " + err.Error())
 		}
 	}
@@ -807,8 +841,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ secretbasicauthctl.SnowflakeClient, _ string) (secretbasicauthctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := secretbasicauthctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := secretbasicauthctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup secretwithbasicauthentication controller: " + err.Error())
 		}
 	}
@@ -820,8 +854,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ secretclientcredsctl.SnowflakeClient, _ string) (secretclientcredsctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := secretclientcredsctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := secretclientcredsctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup secretwithclientcredentials controller: " + err.Error())
 		}
 	}
@@ -833,8 +867,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ secretgenericstringctl.SnowflakeClient, _ string) (secretgenericstringctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := secretgenericstringctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := secretgenericstringctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup secretwithgenericstring controller: " + err.Error())
 		}
 	}
@@ -846,8 +880,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ streamondirtablectl.SnowflakeClient, _ string) (streamondirtablectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := streamondirtablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := streamondirtablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup streamondirectorytable controller: " + err.Error())
 		}
 	}
@@ -859,8 +893,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ streamondyntablectl.SnowflakeClient, _ string) (streamondyntablectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := streamondyntablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := streamondyntablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup streamondynamictable controller: " + err.Error())
 		}
 	}
@@ -872,8 +906,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ streamonexttablectl.SnowflakeClient, _ string) (streamonexttablectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := streamonexttablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := streamonexttablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup streamonexternaltable controller: " + err.Error())
 		}
 	}
@@ -885,8 +919,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ streamontablectl.SnowflakeClient, _ string) (streamontablectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := streamontablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := streamontablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup streamontable controller: " + err.Error())
 		}
 	}
@@ -898,8 +932,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ streamonviewctl.SnowflakeClient, _ string) (streamonviewctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := streamonviewctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := streamonviewctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup streamonview controller: " + err.Error())
 		}
 	}
@@ -911,8 +945,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ apiauthcodegrantctl.SnowflakeClient, _ string) (apiauthcodegrantctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := apiauthcodegrantctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := apiauthcodegrantctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup apiauthenticationintegrationwithauthorizationcodegrant controller: " + err.Error())
 		}
 	}
@@ -924,8 +958,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ apiauthclientcredsctl.SnowflakeClient, _ string) (apiauthclientcredsctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := apiauthclientcredsctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := apiauthclientcredsctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup apiauthenticationintegrationwithclientcredentials controller: " + err.Error())
 		}
 	}
@@ -937,8 +971,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ apiauthjwtbearerctl.SnowflakeClient, _ string) (apiauthjwtbearerctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := apiauthjwtbearerctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := apiauthjwtbearerctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup apiauthenticationintegrationwithjwtbearer controller: " + err.Error())
 		}
 	}
@@ -950,8 +984,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ externaloauthctl.SnowflakeClient, _ string) (externaloauthctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := externaloauthctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := externaloauthctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup externaloauthintegration controller: " + err.Error())
 		}
 	}
@@ -963,8 +997,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ saml2ctl.SnowflakeClient, _ string) (saml2ctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := saml2ctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := saml2ctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup saml2integration controller: " + err.Error())
 		}
 	}
@@ -976,8 +1010,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ externaltablectl.SnowflakeClient, _ string) (externaltablectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := externaltablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := externaltablectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup externaltable controller: " + err.Error())
 		}
 	}
@@ -989,8 +1023,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ materializedviewctl.SnowflakeClient, _ string) (materializedviewctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := materializedviewctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := materializedviewctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup materializedview controller: " + err.Error())
 		}
 	}
@@ -1002,8 +1036,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ networkrulectl.SnowflakeClient, _ string) (networkrulectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := networkrulectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := networkrulectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup networkrule controller: " + err.Error())
 		}
 	}
@@ -1015,8 +1049,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ sequencectl.SnowflakeClient, _ string) (sequencectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := sequencectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := sequencectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup sequence controller: " + err.Error())
 		}
 	}
@@ -1028,8 +1062,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ failovergroupctl.SnowflakeClient, _ string) (failovergroupctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := failovergroupctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := failovergroupctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup failovergroup controller: " + err.Error())
 		}
 	}
@@ -1041,8 +1075,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ maskingpolicyappctl.SnowflakeClient, _ string) (maskingpolicyappctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := maskingpolicyappctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := maskingpolicyappctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup maskingpolicyapplication controller: " + err.Error())
 		}
 	}
@@ -1054,8 +1088,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ networkpolicyattachctl.SnowflakeClient, _ string) (networkpolicyattachctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := networkpolicyattachctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := networkpolicyattachctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup networkpolicyattachment controller: " + err.Error())
 		}
 	}
@@ -1067,8 +1101,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ passwordpolicyattachctl.SnowflakeClient, _ string) (passwordpolicyattachctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := passwordpolicyattachctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := passwordpolicyattachctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup passwordpolicyattachment controller: " + err.Error())
 		}
 	}
@@ -1080,8 +1114,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ tagassociationctl.SnowflakeClient, _ string) (tagassociationctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := tagassociationctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := tagassociationctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup tagassociation controller: " + err.Error())
 		}
 	}
@@ -1093,8 +1127,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ tableconstraintctl.SnowflakeClient, _ string) (tableconstraintctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := tableconstraintctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := tableconstraintctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup tableconstraint controller: " + err.Error())
 		}
 	}
@@ -1106,8 +1140,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ sqlstatementctl.SnowflakeClient, _ string) (sqlstatementctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := sqlstatementctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, nil, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := sqlstatementctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, nil, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup sqlstatement controller: " + err.Error())
 		}
 	}
@@ -1119,8 +1153,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ externalvolumectl.SnowflakeClient, _ string) (externalvolumectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := externalvolumectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := externalvolumectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup externalvolume controller: " + err.Error())
 		}
 	}
@@ -1132,8 +1166,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ cortexsearchservicectl.SnowflakeClient, _ string) (cortexsearchservicectl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := cortexsearchservicectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := cortexsearchservicectl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup cortexsearchservice controller: " + err.Error())
 		}
 	}
@@ -1145,8 +1179,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ gitrepositoryctl.SnowflakeClient, _ string) (gitrepositoryctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := gitrepositoryctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := gitrepositoryctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup gitrepository controller: " + err.Error())
 		}
 	}
@@ -1158,8 +1192,8 @@ func TestMain(m *testing.M) {
 		sf := func(_ context.Context, _ streamlitctl.SnowflakeClient, _ string) (streamlitctl.Service, func(context.Context), error) {
 			return svc, func(context.Context) {}, nil
 		}
-		r := streamlitctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf).WithRequeueInterval(500 * time.Millisecond).WithAlphaEnabled(true)
-		if err := r.SetupWithManager(mgr, 1); err != nil {
+		r := streamlitctl.NewReconcilerWithServiceFactory(mgr.GetClient(), factory, recorder, rl, sf)
+		if err := r.Setup(setup); err != nil {
 			panic("failed to setup streamlit controller: " + err.Error())
 		}
 	}
@@ -1188,4 +1222,21 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(code)
+}
+
+type verifiedTestClient struct{ mockSnowflakeClient }
+
+func (*verifiedTestClient) SessionIdentity(context.Context) (snowflake.SessionIdentity, error) {
+	return snowflake.SessionIdentity{Account: "acct", Region: "us-east-1", Role: "SYSADMIN", User: "user"}, nil
+}
+
+// Test providers without a running provider controller must publish the
+// same credential evidence as the production controller.
+func setTestCredentialVersion(pc *api.ProviderConfig) {
+	cfg, rev, err := provider.LoadConfig(ctx, k8sClient, pc)
+	if err != nil {
+		panic(err)
+	}
+	defer cfg.ZeroizeCredentials()
+	pc.Status.CredentialVersion = rev.Version()
 }

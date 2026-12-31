@@ -9,18 +9,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// ObjectReference contains enough information to locate the referenced
-// Kubernetes resource. If Namespace is omitted, the resource is assumed
-// to be in the same namespace as the referencing object.
+// ObjectReference selects a Kubernetes resource by name and namespace.
 type ObjectReference struct {
 	// Name of the referent.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255
 	Name string `json:"name"`
 
-	// Namespace of the referent. Defaults to the namespace of the
-	// referencing resource when omitted, enabling cross-namespace
-	// references in platform/project-team enterprise topologies.
+	// Namespace defaults to the local namespace. Remote references require provider approval.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 }
@@ -33,7 +29,7 @@ type SecretKeyReference struct {
 	// +kubebuilder:validation:MaxLength=255
 	Name string `json:"name"`
 
-	// Namespace of the Secret. Defaults to the namespace of the referring resource.
+	// Namespace must be empty or match the referring resource. Secret access is always local.
 	Namespace string `json:"namespace,omitempty"`
 
 	// Key within the Secret data to select.
@@ -65,9 +61,8 @@ type ProviderReference struct {
 	// +kubebuilder:default="default"
 	Name string `json:"name,omitempty"`
 
-	// Namespace of the ProviderConfig. Defaults to the namespace of the
-	// referring resource. Set this to reference a ProviderConfig in a
-	// different namespace (e.g. a shared system namespace).
+	// Namespace defaults to the local namespace. Only an explicitly delegated
+	// Schema can use a remote provider.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 }
@@ -77,7 +72,7 @@ type ProviderReference struct {
 type DeletionPolicy string
 
 const (
-	// DeletionPolicyDelete drops the Snowflake resource on CR deletion.
+	// DeletionPolicyDelete requests remote cleanup on supported kinds.
 	DeletionPolicyDelete DeletionPolicy = "Delete"
 
 	// DeletionPolicyOrphan leaves the Snowflake resource intact on CR deletion.
@@ -108,53 +103,37 @@ const (
 	// statements to bring Snowflake state in line with the spec.
 	DriftPolicyCorrect DriftPolicy = "correct"
 
-	// DriftPolicyDetectOnly reports drift via conditions and events but
-	// does not issue any ALTER statements.
+	// DriftPolicyDetectOnly reports external changes but still applies spec changes.
 	DriftPolicyDetectOnly DriftPolicy = "detect-only"
 )
 
-// ManagementPolicies specifies lifecycle-level policies for a managed
-// resource. These control adoption, drift correction, and CREATE OR ALTER
-// behaviour. All fields are optional and default to production-safe values.
+// ManagementPolicies controls adoption, observation and updates.
 type ManagementPolicies struct {
-	// AdoptionPolicy controls how the reconciler handles a pre-existing
-	// Snowflake resource on first reconciliation.
-	// Defaults to "fail-if-exists".
+	// AdoptionPolicy requires explicit adoption of an existing, visible object.
 	// +kubebuilder:default="fail-if-exists"
 	// +optional
 	AdoptionPolicy AdoptionPolicy `json:"adoptionPolicy,omitempty"`
 
-	// DriftPolicy controls whether detected drift is corrected or only
-	// reported via conditions and events.
-	// Defaults to "correct".
+	// DriftPolicy controls correction of external changes. Both modes allow spec updates.
 	// +kubebuilder:default=correct
 	// +optional
 	DriftPolicy DriftPolicy `json:"driftPolicy,omitempty"`
 
-	// CreateOrAlter controls whether CREATE OR ALTER is used instead of
-	// the legacy CREATE + ALTER two-step flow for supported resource types.
-	// Defaults to true.
-	// +kubebuilder:default=true
+	// CreateOrAlter opts into full definitions on supported kinds. Omitted
+	// properties may reset. Updates use targeted ALTER by default.
+	// +kubebuilder:default=false
 	// +optional
 	CreateOrAlter *bool `json:"createOrAlter,omitempty"`
 
-	// ObserveOnly puts the resource into read-only mode. When true the
-	// controller will Observe the Snowflake resource and populate status
-	// but will never issue CREATE, ALTER, or DROP statements. Deletion
-	// of the CR removes the finalizer without dropping the Snowflake
-	// resource. Defaults to false.
+	// ObserveOnly reads status without taking ownership or changing Snowflake.
+	// Removing the resource leaves the target intact.
 	// +optional
 	ObserveOnly *bool `json:"observeOnly,omitempty"`
 }
 
-// IsCreateOrAlter returns true when CREATE OR ALTER should be used.
-// Returns the value of CreateOrAlter if explicitly set, otherwise defaults to true.
+// IsCreateOrAlter reports an explicit request to manage the full definition.
 func (m ManagementPolicies) IsCreateOrAlter() bool {
-	if m.CreateOrAlter == nil {
-		return true
-	}
-
-	return *m.CreateOrAlter
+	return m.CreateOrAlter != nil && *m.CreateOrAlter
 }
 
 // IsObserveOnly returns true when the resource is in observe-only mode.
@@ -185,9 +164,9 @@ func DerefBool(b *bool) bool {
 
 // CommonSpec contains fields shared by all managed resource specs.
 type CommonSpec struct {
-	// DeletionPolicy specifies what happens to the Snowflake resource when the CR is deleted.
-	// Defaults to "Delete".
-	// +kubebuilder:default=Delete
+	// DeletionPolicy retains the target by default. Delete requests remote cleanup.
+	// Database, Schema, SecondaryDatabase and SharedDatabase only allow Orphan.
+	// +kubebuilder:default=Orphan
 	// +kubebuilder:validation:Enum=Delete;Orphan
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
 
@@ -204,10 +183,7 @@ type CommonSpec struct {
 	// +kubebuilder:validation:MaxLength=255
 	UseRole *string `json:"useRole,omitempty"`
 
-	// Paused suspends reconciliation of this resource. When true, the
-	// controller skips all Snowflake operations and sets Synced=False
-	// with reason ReconcilePaused. The Snowflake resource is not modified
-	// or deleted while paused.
+	// Paused suspends Snowflake operations. Local retention can still finish.
 	// +optional
 	Paused bool `json:"paused,omitempty"`
 
@@ -216,8 +192,83 @@ type CommonSpec struct {
 	ManagementPolicies ManagementPolicies `json:"managementPolicies,omitempty"`
 }
 
+// BindingPhase records how far the controller got at the external write boundary.
+// +kubebuilder:validation:Enum=Executing;Created;Managed;Reverting;Held;Verifying;Retained
+type BindingPhase string
+
+const (
+	// BindingRetained relinquishes authority before releasing the ownership record.
+	BindingRetained BindingPhase = "Retained"
+	// BindingHeld blocks a write after ownership evidence becomes inconclusive.
+	BindingHeld BindingPhase = "Held"
+	// BindingVerifying records an acknowledged change awaiting verification.
+	BindingVerifying BindingPhase = "Verifying"
+	// BindingExecuting fences writes until the acknowledgement is stored.
+	BindingExecuting BindingPhase = "Executing"
+	// BindingReverting fences a reversal until the finalizer is removed.
+	BindingReverting BindingPhase = "Reverting"
+	// BindingCreated means the service acknowledged creation but observation is pending.
+	BindingCreated BindingPhase = "Created"
+	// BindingManaged means the controller confirmed creation or explicit adoption.
+	BindingManaged BindingPhase = "Managed"
+)
+
+// ResourceBinding identifies the target independently of the current spec.
+type ResourceBinding struct {
+	// VerificationReads counts inconclusive observations after acknowledgement.
+	VerificationReads int32 `json:"verificationReads,omitempty"`
+	// ProviderUID prevents a replacement provider from inheriting write authority.
+	ProviderUID string `json:"providerUID,omitempty"`
+	// Origin records how the resource acquired the target. Missing evidence cannot authorize writes.
+	// +kubebuilder:validation:Enum=Create;Adopt
+	Origin string `json:"origin,omitempty"`
+	// OwnerUID prevents transferring management between Kubernetes objects.
+	OwnerUID string `json:"ownerUID,omitempty"`
+	// AttemptGeneration ties an in-flight write to the requested version.
+	AttemptGeneration int64 `json:"attemptGeneration,omitempty"`
+	// PendingSince records the start of bounded verification.
+	PendingSince *metav1.Time `json:"pendingSince,omitempty"`
+
+	// Region is the measured Snowflake region.
+	Region string `json:"region,omitempty"`
+	// Account is the Snowflake account identifier used for the binding.
+	Account string `json:"account"`
+	// Identifier is the adapter's exact external target, including its scope.
+	Identifier string `json:"identifier"`
+	// Phase records whether a write is pending, confirmed or fully reconciled.
+	Phase BindingPhase `json:"phase"`
+}
+
+// ObservationSource links a successful read to the exact resource and provider revision.
+type ObservationSource struct {
+	// CredentialVersion must match the provider revision used for observation.
+	CredentialVersion  string `json:"credentialVersion"`
+	ProviderIdentity   `json:",inline"`
+	ProviderUID        string `json:"providerUID"`
+	ProviderGeneration int64  `json:"providerGeneration"`
+	ResourceUID        string `json:"resourceUID"`
+}
+
+// Comparison presents only field paths and a result for the specified generation.
+// A match covers observable, explicitly managed fields. No values are serialized.
+type Comparison struct {
+	ObservedGeneration int64 `json:"observedGeneration"`
+	// +kubebuilder:validation:Enum=Match;Change;Conflict;Incomplete
+	Outcome string `json:"outcome"`
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=96
+	Fields    []string `json:"fields,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+}
+
 // CommonStatus contains fields shared by all managed resource statuses.
 type CommonStatus struct {
+	Comparison *Comparison        `json:"comparison,omitempty"`
+	Source     *ObservationSource `json:"source,omitempty"`
+	// Binding records the external target and the last confirmed write phase.
+	// Observation alone never establishes a binding.
+	Binding *ResourceBinding `json:"binding,omitempty"`
+
 	// ObservedGeneration is the most recent metadata.generation observed by the controller.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
@@ -232,10 +283,7 @@ type CommonStatus struct {
 	// LastAppliedSpecHash is the SHA-256 hash of the spec as of the last
 	// successful reconciliation. The reconciler uses this to distinguish
 	// spec changes (user edited the CR) from external drift (Snowflake
-	// state diverged without a spec change). This is more reliable than
-	// comparing ObservedGeneration vs Generation because metadata-only
-	// changes (labels, annotations) increment Generation without changing
-	// the spec.
+	// state diverged without a spec change). The hash describes desired fields only.
 	LastAppliedSpecHash string `json:"lastAppliedSpecHash,omitempty"`
 
 	// LastReconcileTime is the timestamp of the most recent successful

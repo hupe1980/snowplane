@@ -77,6 +77,11 @@ func New(opts Options) *Limiter {
 // indicating whether the caller was delayed by the controller or account
 // limiter respectively.
 func (l *Limiter) Wait(ctx context.Context, provider, controller string) (controllerWaited, accountWaited bool, err error) {
+	// Both Allow fast paths skip context checks. A canceled reconcile
+	// should never consume a fresh token from either bucket.
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
 	// Per-controller limit.
 	if l.opts.QPS > 0 {
 		key := provider + "/" + controller

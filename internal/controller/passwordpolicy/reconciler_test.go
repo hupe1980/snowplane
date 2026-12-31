@@ -266,7 +266,9 @@ func TestReconcile_Delete(t *testing.T) {
 	var dropCalled bool
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.PasswordPolicyObservation, error) {
+			return &snowflake.PasswordPolicyObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "MY_POLICY", name.Name())
 			return nil
@@ -275,6 +277,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, pp, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, pp, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mypp", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -306,6 +309,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, pp, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, pp, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mypp", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

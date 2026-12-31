@@ -2,10 +2,10 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: GrantPrivilegesToAccountRole
 metadata:
   name: future-select-on-tables
-  namespace: default
+  namespace: snowplane-system
 spec:
   privilege: SELECT
-  on:
+  "on":
     schemaObject:
       future:
         objectTypePlural: TABLES

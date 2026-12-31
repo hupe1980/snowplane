@@ -49,10 +49,8 @@ type SecretWithGenericStringSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.schemaName is immutable"
 	SchemaName *string `json:"schemaName,omitempty"`
 
-	// The secret string value (e.g. API token).
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=255
-	SecretString string `json:"secretString"`
+	// SecretStringRef selects a nonempty UTF-8 value from a Secret in the same namespace.
+	SecretStringRef SecretKeyReference `json:"secretStringRef"`
 
 	// Comment for the secret.
 	// +optional
@@ -63,7 +61,9 @@ type SecretWithGenericStringSpec struct {
 // SecretWithGenericStringStatus defines the observed state of a Snowflake Secret
 // with a generic string value.
 type SecretWithGenericStringStatus struct {
-	CommonStatus `json:",inline"`
+	// CredentialVersion records the last applied Kubernetes Secret UID and resourceVersion.
+	CredentialVersion string `json:"credentialVersion,omitempty"`
+	CommonStatus      `json:",inline"`
 
 	// Observed database name (resolved from ref or spec).
 	// +optional

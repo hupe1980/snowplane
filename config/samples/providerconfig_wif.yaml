@@ -1,13 +1,16 @@
-# Workload Identity Federation — passwordless authentication via projected
-# ServiceAccount tokens. This is the most secure authentication method.
+# Enable workloadIdentity.enabled and set workloadIdentity.audience in Helm.
+# Use the token path mounted on the controller by that release.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: ProviderConfig
 metadata:
-  name: wif-provider
+  name: default
+  namespace: snowplane-system
 spec:
+  allowedNamespaces: [snowplane-system]
+  allowedRefNamespaces: [SAME]
   account: "orgname-accountname"
-  user: "SNOWPLANE_SERVICE_USER"
-  role: "SYSADMIN"
+  user: "SNOWPLANE_WIF_USER"
+  role: "SNOWPLANE_ROLE"
   warehouse: "COMPUTE_WH"
   authenticationType: WorkloadIdentity
   workloadIdentity:
@@ -15,18 +18,3 @@ spec:
     # Other options: AWS (IRSA/Pod Identity), GCP (GCE metadata), Azure (IMDS).
     provider: OIDC
     tokenFilePath: /var/run/secrets/snowflake/token
-    # audience should match the Snowflake security integration configuration.
-    # audience: "https://orgname-accountname.snowflakecomputing.com"
----
-# ServiceAccount with projected token volume (example for EKS IRSA).
-# Adjust the audience to match your Snowflake security integration.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: snowplane-controller
-  namespace: snowplane-system
-  annotations:
-    # EKS IRSA example:
-    # eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/SnowplaneRole
-    # GKE Workload Identity example:
-    # iam.gke.io/gcp-service-account: snowplane@project.iam.gserviceaccount.com

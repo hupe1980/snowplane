@@ -1,0 +1,38 @@
+# Optional example for the named Orders author Role. Install before binding
+# the service account. Match the exact subject used by the RoleBinding.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: orders-schema-author.snowplane.hupe1980.github.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["snowplane.hupe1980.github.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["schemas"]
+  matchConditions:
+    - name: orders-author
+      expression: >-
+        request.namespace == "orders" && request.name == "orders" &&
+        request.userInfo.username == "system:serviceaccount:orders:author"
+  validations:
+    - expression: >-
+        object.spec.all(k, k == "comment" ||
+          (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+        oldObject.spec.all(k, k == "comment" || k in object.spec)
+      message: Only spec.comment can change on the delegated Schema.
+    - expression: >-
+        ["annotations", "labels", "finalizers", "ownerReferences"].all(k,
+          (k in object.metadata) == (k in oldObject.metadata) &&
+          (!(k in object.metadata) || object.metadata[k] == oldObject.metadata[k]))
+      message: The platform manages Schema metadata.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: orders-schema-author.snowplane.hupe1980.github.io
+spec:
+  policyName: orders-schema-author.snowplane.hupe1980.github.io
+  validationActions: [Deny]

@@ -1,3 +1,12 @@
+{{- if and (gt (int .Values.replicaCount) 1) (not .Values.leaderElection.enabled) }}
+{{- fail "leaderElection.enabled is required for multiple replicas" }}
+{{- end }}
+{{- if and .Values.rbac.secrets.write (not .Values.rbac.secrets.read) }}
+{{- fail "rbac.secrets.write requires rbac.secrets.read for FieldExport" }}
+{{- end }}
+{{- if and .Values.sharding.enabled (ge (int .Values.sharding.shardID) (int .Values.sharding.shardCount)) }}
+{{- fail "sharding.shardID must be less than sharding.shardCount" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -58,8 +67,15 @@ spec:
             - --leader-elect
             - --leader-election-id={{ .Values.leaderElectionID }}
             {{- end }}
-            - --metrics-bind-address={{ .Values.metrics.bindAddress }}
-            - --health-probe-bind-address={{ .Values.healthProbes.bindAddress }}
+            {{- if .Values.metrics.enabled }}
+            - --metrics-bind-address={{ .Values.metrics.bindAddress | default (printf ":%d" (int .Values.metrics.containerPort)) }}
+            {{- else }}
+            - --metrics-bind-address=0
+            {{- end }}
+            - --health-probe-bind-address={{ .Values.healthProbes.bindAddress | default (printf ":%d" (int .Values.healthProbes.containerPort)) }}
+            {{- if not .Values.rbac.secrets.read }}
+            - --watch-secrets=false
+            {{- end }}
             - --max-concurrent-reconciles={{ .Values.controller.maxConcurrentReconciles }}
             - --requeue-interval={{ .Values.controller.requeueInterval }}
             - --snowflake-op-timeout={{ .Values.controller.snowflakeOpTimeout }}
@@ -74,7 +90,7 @@ spec:
             - --enable-sql-statement
             {{- end }}
             {{- with .Values.controller.sqlStatementDenylist }}
-            - --sql-statement-denylist={{ . }}
+            - {{ printf "--sql-statement-denylist=%s" . | quote }}
             {{- end }}
             {{- if .Values.logging.development }}
             - --development
@@ -101,9 +117,11 @@ spec:
             - --webhook-cert-dir={{ .Values.webhook.certDir }}
             {{- end }}
           ports:
+            {{- if .Values.metrics.enabled }}
             - name: metrics
               containerPort: {{ .Values.metrics.containerPort }}
               protocol: TCP
+            {{- end }}
             - name: health
               containerPort: {{ .Values.healthProbes.containerPort }}
               protocol: TCP
@@ -134,8 +152,12 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          {{- with .Values.extraEnv }}
           env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
           {{- end }}
           {{- if or .Values.workloadIdentity.enabled .Values.webhook.enabled .Values.extraVolumeMounts }}
@@ -161,7 +183,7 @@ spec:
           projected:
             sources:
               - serviceAccountToken:
-                  audience: {{ .Values.workloadIdentity.audience | quote }}
+                  audience: {{ required "workloadIdentity.audience is required for a projected token" .Values.workloadIdentity.audience | quote }}
                   expirationSeconds: {{ .Values.workloadIdentity.expirationSeconds }}
                   path: {{ .Values.workloadIdentity.tokenFileName }}
         {{- end }}

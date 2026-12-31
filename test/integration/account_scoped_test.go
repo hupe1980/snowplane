@@ -67,7 +67,7 @@ func TestAPIAuthIntegrationWithAuthorizationCodeGrant_CreateLifecycle(t *testing
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.APIAuthenticationIntegrationWithAuthorizationCodeGrant{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.APIAuthenticationIntegrationWithAuthorizationCodeGrant{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -108,7 +108,7 @@ func TestAPIAuthIntegrationWithClientCredentials_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.APIAuthenticationIntegrationWithClientCredentials{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.APIAuthenticationIntegrationWithClientCredentials{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -149,7 +149,7 @@ func TestAPIAuthIntegrationWithJWTBearer_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.APIAuthenticationIntegrationWithJWTBearer{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.APIAuthenticationIntegrationWithJWTBearer{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -193,7 +193,7 @@ func TestExternalOAuthIntegration_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ExternalOAuthIntegration{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ExternalOAuthIntegration{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -233,7 +233,7 @@ func TestSAML2Integration_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.SAML2Integration{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.SAML2Integration{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -277,7 +277,7 @@ func TestFailoverGroup_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.FailoverGroup{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.FailoverGroup{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -321,7 +321,7 @@ func TestMaskingPolicyApplication_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.MaskingPolicyApplication{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.MaskingPolicyApplication{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -361,7 +361,7 @@ func TestNetworkPolicyAttachment_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.NetworkPolicyAttachment{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.NetworkPolicyAttachment{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -401,7 +401,7 @@ func TestPasswordPolicyAttachment_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.PasswordPolicyAttachment{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.PasswordPolicyAttachment{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -445,7 +445,7 @@ func TestTagAssociation_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.TagAssociation{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.TagAssociation{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -489,7 +489,7 @@ func TestTableConstraint_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.TableConstraint{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.TableConstraint{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -533,7 +533,7 @@ func TestSQLStatement_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.SQLStatement{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.SQLStatement{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})

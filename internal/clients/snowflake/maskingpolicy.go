@@ -35,7 +35,7 @@ type CreateMaskingPolicyOptions struct {
 	Comment             *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER MASKING POLICY instead of
-	// CREATE MASKING POLICY IF NOT EXISTS.
+	// CREATE MASKING POLICY.
 	UseCreateOrAlter bool
 }
 
@@ -240,7 +240,7 @@ func (mp *MaskingPolicyClient) ShowByID(ctx context.Context, name SchemaObjectId
 	}
 	defer closeRows(rows)
 
-	return scanMaskingPolicyShowOutput(rows, name.Name())
+	return scanMaskingPolicyShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a MaskingPolicyObservation.
@@ -261,8 +261,8 @@ func (mp *MaskingPolicyClient) Observe(ctx context.Context, name SchemaObjectIde
 }
 
 // scanMaskingPolicyShowOutput scans SHOW MASKING POLICIES results for a matching row.
-func scanMaskingPolicyShowOutput(rows *sql.Rows, name string) (*v1alpha1.MaskingPolicyShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.MaskingPolicyShowOutput, error) {
+func scanMaskingPolicyShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.MaskingPolicyShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.MaskingPolicyShowOutput, error) {
 		return &v1alpha1.MaskingPolicyShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

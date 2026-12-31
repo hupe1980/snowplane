@@ -56,11 +56,6 @@ func (v *OwnershipValidator) Handle(ctx context.Context, req admission.Request) 
 		return admission.Allowed("sub-resource update")
 	}
 
-	// Skip dry-run requests — avoid expensive API calls for simulated ops.
-	if req.DryRun != nil && *req.DryRun {
-		return admission.Allowed("dry-run")
-	}
-
 	logger := log.FromContext(ctx).WithValues(
 		"webhook", "ownership",
 		"operation", req.Operation,
@@ -72,6 +67,18 @@ func (v *OwnershipValidator) Handle(ctx context.Context, req admission.Request) 
 	if err := json.Unmarshal(req.Object.Raw, &obj.Object); err != nil {
 		logger.Error(err, "failed to unmarshal admission object")
 		return admission.Errored(http.StatusBadRequest, fmt.Errorf("unmarshal object: %w", err))
+	}
+
+	if obj.GetDeletionTimestamp().IsZero() && snowplanev1alpha1.IsForceDestroy(obj.GetAnnotations()) {
+		return admission.Denied("force-destroy is unsupported. Retain the parent and inventory its dependents before manual disposal")
+	}
+	if req.DryRun != nil && *req.DryRun {
+		return admission.Allowed("dry-run")
+	}
+	// A conflict must never prevent removal of a finalizer or a switch
+	// to observation. Neither path claims a target.
+	if !obj.GetDeletionTimestamp().IsZero() || observesOnly(obj) {
+		return admission.Allowed("no ownership requested")
 	}
 
 	// Scope API calls with a timeout shorter than the webhook's own timeout.
@@ -100,10 +107,19 @@ func (v *OwnershipValidator) Handle(ctx context.Context, req admission.Request) 
 	}
 
 	incomingUID := obj.GetUID()
+	incomingProvider := providerKey(obj)
 
 	for i := range list.Items {
 		existing := &list.Items[i]
 
+		if observesOnly(existing) {
+			continue
+		}
+		// Different providers may refer to different accounts. Defer that
+		// check to reconciliation after provider authorization and resolution.
+		if other := providerKey(existing); incomingProvider.Name != "" && other.Name != "" && incomingProvider != other {
+			continue
+		}
 		if incomingUID == "" || existing.GetUID() != incomingUID {
 			// Log full details for operators but redact cross-namespace CR
 			// identity from the user-facing denial to prevent info disclosure.
@@ -123,6 +139,20 @@ func (v *OwnershipValidator) Handle(ctx context.Context, req admission.Request) 
 	}
 
 	return admission.Allowed("")
+}
+
+func observesOnly(obj *unstructured.Unstructured) bool {
+	only, _, _ := unstructured.NestedBool(obj.Object, "spec", "managementPolicies", "observeOnly")
+	return only
+}
+
+func providerKey(obj *unstructured.Unstructured) client.ObjectKey {
+	name, _, _ := unstructured.NestedString(obj.Object, "spec", "providerRef", "name")
+	ns, _, _ := unstructured.NestedString(obj.Object, "spec", "providerRef", "namespace")
+	if ns == "" {
+		ns = obj.GetNamespace()
+	}
+	return client.ObjectKey{Name: name, Namespace: ns}
 }
 
 // computeFQN determines the Snowflake fully-qualified name from spec fields.

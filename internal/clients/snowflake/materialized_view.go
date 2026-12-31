@@ -27,7 +27,6 @@ type CreateMaterializedViewOptions struct {
 	Secure    bool
 	Comment   *string
 	ClusterBy []string
-	OrReplace bool
 }
 
 // Validate checks the CreateMaterializedViewOptions for validity.
@@ -91,19 +90,11 @@ func buildCreateMaterializedViewSQL(opts CreateMaterializedViewOptions) (string,
 
 	b.WriteString("CREATE")
 
-	if opts.OrReplace {
-		b.WriteString(" OR REPLACE")
-	}
-
 	if opts.Secure {
 		b.WriteString(" SECURE")
 	}
 
 	b.WriteString(" MATERIALIZED VIEW")
-
-	if !opts.OrReplace {
-		b.WriteString(" IF NOT EXISTS")
-	}
 
 	b.WriteString(" ")
 	b.WriteString(opts.Name.FullyQualifiedName())
@@ -232,7 +223,7 @@ func (c *MaterializedViewClient) ShowByID(ctx context.Context, name SchemaObject
 	}
 	defer closeRows(rows)
 
-	return scanMaterializedViewShowOutput(rows, name.Name())
+	return scanMaterializedViewShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a MaterializedViewObservation.
@@ -253,8 +244,8 @@ func (c *MaterializedViewClient) Observe(ctx context.Context, name SchemaObjectI
 }
 
 // scanMaterializedViewShowOutput scans SHOW MATERIALIZED VIEWS results for a matching row.
-func scanMaterializedViewShowOutput(rows *sql.Rows, name string) (*v1alpha1.MaterializedViewShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.MaterializedViewShowOutput, error) {
+func scanMaterializedViewShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.MaterializedViewShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.MaterializedViewShowOutput, error) {
 		return &v1alpha1.MaterializedViewShowOutput{
 			CreatedOn:           m["created_on"],
 			Name:                m["name"],

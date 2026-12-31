@@ -21,7 +21,7 @@ func TestBuildCreateExternalStageSQL(t *testing.T) {
 
 		got, err := buildCreateExternalStageSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE STAGE IF NOT EXISTS "DB"."SCHEMA"."MY_STAGE"`)
+		assert.Contains(t, got, `CREATE STAGE "DB"."SCHEMA"."MY_STAGE"`)
 		assert.Contains(t, got, "URL = 's3://bucket/path/'")
 		assert.Contains(t, got, "COMMENT")
 	})

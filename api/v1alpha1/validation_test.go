@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // validCommonSpec returns a CommonSpec with the required providerRef.name
@@ -324,7 +323,7 @@ func TestCommonSpec_Validate_ValidDeletionPolicies(t *testing.T) {
 func TestCommonSpec_Validate_EmptyDeletionPolicyAccepted(t *testing.T) {
 	t.Parallel()
 	err := (&DatabaseSpec{CommonSpec: CommonSpec{ProviderRef: ProviderReference{Name: "default"}, DeletionPolicy: ""}, Name: "D"}).Validate()
-	require.NoError(t, err, "empty deletionPolicy should be accepted (defaults to Delete)")
+	require.NoError(t, err, "empty deletionPolicy should be accepted (defaults to Orphan)")
 }
 
 // --- Warehouse enum validation ---
@@ -879,51 +878,11 @@ func TestWorkloadIdentitySpec_GetProvider(t *testing.T) {
 
 // --- IsNamespaceAllowed ---
 
-func TestIsNamespaceAllowed_EmptyList(t *testing.T) {
-	t.Parallel()
-
-	spec := &ProviderConfigSpec{AllowedNamespaces: nil}
-	assert.True(t, spec.IsNamespaceAllowed("any-namespace"))
-	assert.True(t, spec.IsNamespaceAllowed("default"))
-}
-
-func TestIsNamespaceAllowed_EmptyListWithSelector(t *testing.T) {
-	t.Parallel()
-
-	// When a selector is set but static list is empty, IsNamespaceAllowed returns
-	// false — the resolver's isNamespacePermitted will evaluate the selector.
-	spec := &ProviderConfigSpec{
-		AllowedNamespaceSelector: &metav1.LabelSelector{
-			MatchLabels: map[string]string{"team": "analytics"},
-		},
+func TestExplicitNamespaceList(t *testing.T) {
+	for _, list := range [][]string{nil, {"*"}, {"team-a", "*"}} {
+		spec := ProviderConfigSpec{AllowedNamespaces: list}
+		assert.False(t, spec.IsNamespaceAllowed("team-a"))
 	}
-	assert.False(t, spec.IsNamespaceAllowed("any-namespace"))
-}
-
-func TestIsNamespaceAllowed_Wildcard(t *testing.T) {
-	t.Parallel()
-
-	spec := &ProviderConfigSpec{AllowedNamespaces: []string{"*"}}
-	assert.True(t, spec.IsNamespaceAllowed("team-a"))
-	assert.True(t, spec.IsNamespaceAllowed("team-b"))
-}
-
-func TestIsNamespaceAllowed_SpecificNamespaces(t *testing.T) {
-	t.Parallel()
-
-	spec := &ProviderConfigSpec{AllowedNamespaces: []string{"team-a", "team-b"}}
-	assert.True(t, spec.IsNamespaceAllowed("team-a"))
-	assert.True(t, spec.IsNamespaceAllowed("team-b"))
-	assert.False(t, spec.IsNamespaceAllowed("team-c"))
-	assert.False(t, spec.IsNamespaceAllowed("default"))
-}
-
-func TestIsNamespaceAllowed_WildcardAmongSpecific(t *testing.T) {
-	t.Parallel()
-
-	spec := &ProviderConfigSpec{AllowedNamespaces: []string{"team-a", "*"}}
-	assert.True(t, spec.IsNamespaceAllowed("team-a"))
-	assert.True(t, spec.IsNamespaceAllowed("any-ns"))
 }
 
 func TestIsNamespaceAllowed_SingleNamespace(t *testing.T) {
@@ -955,17 +914,17 @@ func TestIsDatabaseAllowed_SpecificDatabases(t *testing.T) {
 
 	spec := &ProviderConfigSpec{AllowedDatabases: []string{"ANALYTICS", "RAW"}}
 	assert.True(t, spec.IsDatabaseAllowed("ANALYTICS"))
-	assert.True(t, spec.IsDatabaseAllowed("analytics"))
+	assert.False(t, spec.IsDatabaseAllowed("analytics"))
 	assert.True(t, spec.IsDatabaseAllowed("RAW"))
 	assert.False(t, spec.IsDatabaseAllowed("PRODUCTION"))
 }
 
-func TestIsDatabaseAllowed_CaseInsensitive(t *testing.T) {
+func TestIsDatabaseAllowed_CaseSensitive(t *testing.T) {
 	t.Parallel()
 
 	spec := &ProviderConfigSpec{AllowedDatabases: []string{"Analytics"}}
-	assert.True(t, spec.IsDatabaseAllowed("ANALYTICS"))
-	assert.True(t, spec.IsDatabaseAllowed("analytics"))
+	assert.False(t, spec.IsDatabaseAllowed("ANALYTICS"))
+	assert.False(t, spec.IsDatabaseAllowed("analytics"))
 	assert.True(t, spec.IsDatabaseAllowed("Analytics"))
 	assert.False(t, spec.IsDatabaseAllowed("Other"))
 }
@@ -991,10 +950,18 @@ func TestIsSchemaAllowed_FullyQualified(t *testing.T) {
 
 	spec := &ProviderConfigSpec{AllowedSchemas: []string{"ANALYTICS.PUBLIC", "RAW.STAGING"}}
 	assert.True(t, spec.IsSchemaAllowed("ANALYTICS", "PUBLIC"))
-	assert.True(t, spec.IsSchemaAllowed("analytics", "public"))
+	assert.False(t, spec.IsSchemaAllowed("analytics", "PUBLIC"))
+	assert.False(t, spec.IsSchemaAllowed("ANALYTICS", "public"))
 	assert.True(t, spec.IsSchemaAllowed("RAW", "STAGING"))
 	assert.False(t, spec.IsSchemaAllowed("ANALYTICS", "STAGING"))
 	assert.False(t, spec.IsSchemaAllowed("OTHER", "PUBLIC"))
+}
+
+func TestIsSchemaAllowed_AmbiguousNames(t *testing.T) {
+	t.Parallel()
+	spec := &ProviderConfigSpec{AllowedSchemas: []string{"A.B.C"}}
+	assert.False(t, spec.IsSchemaAllowed("A.B", "C"))
+	assert.False(t, spec.IsSchemaAllowed("A", "B.C"))
 }
 
 func TestIsSchemaAllowed_SchemaNameOnly(t *testing.T) {
@@ -1003,7 +970,7 @@ func TestIsSchemaAllowed_SchemaNameOnly(t *testing.T) {
 	spec := &ProviderConfigSpec{AllowedSchemas: []string{"PUBLIC"}}
 	assert.True(t, spec.IsSchemaAllowed("ANALYTICS", "PUBLIC"))
 	assert.True(t, spec.IsSchemaAllowed("RAW", "PUBLIC"))
-	assert.True(t, spec.IsSchemaAllowed("DB", "public"))
+	assert.False(t, spec.IsSchemaAllowed("DB", "public"))
 	assert.False(t, spec.IsSchemaAllowed("DB", "STAGING"))
 }
 
@@ -1018,20 +985,11 @@ func TestIsSchemaAllowed_MixedEntries(t *testing.T) {
 
 // --- IsRefNamespaceAllowed ---
 
-func TestIsRefNamespaceAllowed_EmptyList(t *testing.T) {
-	t.Parallel()
-
-	spec := &ProviderConfigSpec{}
-	assert.True(t, spec.IsRefNamespaceAllowed("team-a", "infra"))
-	assert.True(t, spec.IsRefNamespaceAllowed("team-a", "team-a"))
-}
-
-func TestIsRefNamespaceAllowed_Wildcard(t *testing.T) {
-	t.Parallel()
-
-	spec := &ProviderConfigSpec{AllowedRefNamespaces: []string{"*"}}
-	assert.True(t, spec.IsRefNamespaceAllowed("team-a", "infra"))
-	assert.True(t, spec.IsRefNamespaceAllowed("team-a", "team-b"))
+func TestNoImplicitRemoteNamespace(t *testing.T) {
+	for _, list := range [][]string{nil, {"*"}} {
+		spec := ProviderConfigSpec{AllowedRefNamespaces: list}
+		assert.False(t, spec.IsRefNamespaceAllowed("team-a", "infra"))
+	}
 }
 
 func TestIsRefNamespaceAllowed_SameNamespace(t *testing.T) {
@@ -4058,12 +4016,13 @@ func TestSQLStatementSpec_Validate_DestructiveExecute(t *testing.T) {
 	assert.Contains(t, err.Error(), "spec.execute contains destructive SQL")
 }
 
-func TestSQLStatementSpec_Validate_DestructiveRevertExempt(t *testing.T) {
+func TestSQLStatementSpec_Validate_DestructiveRevertRequiresOptIn(t *testing.T) {
 	t.Parallel()
 	spec := validSQLStatementSpec()
 	revert := "DROP TABLE test_table"
 	spec.Revert = &revert
-	// Revert SQL is inherently destructive — no dangerousAllowDestructive needed.
+	assert.ErrorContains(t, spec.Validate(), "spec.revert contains destructive SQL")
+	spec.DangerousAllowDestructive = true
 	assert.NoError(t, spec.Validate())
 }
 
@@ -4920,4 +4879,13 @@ func TestFieldExportSpec_Validate_StorageIntegrationAWSARN_ConfigMap_Rejected(t 
 	err := spec.Validate()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "sensitive")
+}
+
+func TestSQLStatementObserveRejectsMutations(t *testing.T) {
+	t.Parallel()
+	spec := validSQLStatementSpec()
+	query := "ALTER TABLE events ADD COLUMN x INT"
+	spec.Observe = &query
+	spec.DangerousAllowDestructive = true
+	assert.ErrorContains(t, spec.Validate(), "spec.observe must start")
 }

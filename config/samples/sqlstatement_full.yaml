@@ -1,25 +1,27 @@
+# Requires controller.enableSQLStatement=true and explicit access to SQLStatement.
 # SQLStatement with observe, expectations, and revert.
 # Full lifecycle: execute on create, observe for drift detection, revert on delete.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: SQLStatement
 metadata:
-  name: grant-select-on-analytics
+  name: grant-select-on-events
   namespace: snowplane-system
 spec:
+  deletionPolicy: Delete
   providerRef:
     name: default
   # The SQL to execute when the resource is created.
   execute: |
-    GRANT SELECT ON ALL TABLES IN SCHEMA MY_DB.ANALYTICS TO ROLE ANALYST_ROLE
+    GRANT SELECT ON TABLE MY_DATABASE.MY_SCHEMA.EVENTS TO ROLE MY_ROLE
   # The SQL to run on delete to undo the execute.
   revert: |
-    REVOKE SELECT ON ALL TABLES IN SCHEMA MY_DB.ANALYTICS FROM ROLE ANALYST_ROLE
+    REVOKE SELECT ON TABLE MY_DATABASE.MY_SCHEMA.EVENTS FROM ROLE MY_ROLE
   # The SQL to run periodically to check if the executed state still holds.
   observe: |
-    SHOW GRANTS ON SCHEMA MY_DB.ANALYTICS
+    SHOW GRANTS ON TABLE MY_DATABASE.MY_SCHEMA.EVENTS
   # Expectations that the observe query result must satisfy.
   observeExpect:
     - column: privilege
       value: SELECT
     - column: grantee_name
-      value: ANALYST_ROLE
+      value: MY_ROLE

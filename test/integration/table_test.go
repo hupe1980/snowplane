@@ -26,8 +26,7 @@ func TestTable_CreateLifecycle(t *testing.T) {
 	sfSchema := "TBL_CREATE_SCHEMA"
 	tblK8s := "tbl-create-test"
 	sfTbl := "TBL_CREATE_TEST"
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 	var created atomic.Bool
 	tableMockSvc.SetObserve(func(_ context.Context, id snowflake.SchemaObjectIdentifier) (*snowflake.TableObservation, error) {
 		if created.Load() {
@@ -72,11 +71,11 @@ func TestTable_CreateLifecycle(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &result))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Table
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval, "table should be cleaned up")
 }
 
-func TestTable_UpdateTriggersAlter(t *testing.T) {
+func TestTable_UpdateWithFullDefinition(t *testing.T) {
 	resetMocks()
 	dbK8s := "tbl-alter-db"
 	sfDB := "TBL_ALTER_DB"
@@ -84,8 +83,7 @@ func TestTable_UpdateTriggersAlter(t *testing.T) {
 	sfSchema := "TBL_ALTER_SCHEMA"
 	tblK8s := "tbl-alter-test"
 	sfTbl := "TBL_ALTER_TEST"
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 	var (
 		created    atomic.Bool
 		curComment atomic.Value
@@ -110,6 +108,8 @@ func TestTable_UpdateTriggersAlter(t *testing.T) {
 	tbl := newTestTable(tblK8s, sfTbl, dbK8s, schemaK8s)
 	initComment := "initial table comment"
 	tbl.Spec.Comment = &initComment
+	useFullDefinition := true
+	tbl.Spec.ManagementPolicies.CreateOrAlter = &useFullDefinition
 	require.NoError(t, k8sClient.Create(ctx, tbl))
 	key := types.NamespacedName{Name: tblK8s, Namespace: testNamespace}
 	require.Eventually(t, func() bool {
@@ -124,7 +124,7 @@ func TestTable_UpdateTriggersAlter(t *testing.T) {
 	newComment := "updated table comment"
 	current.Spec.Comment = &newComment
 	require.NoError(t, k8sClient.Update(ctx, &current))
-	// CREATE OR ALTER is the default for Table, so the Create mock
+	// CREATE OR ALTER is enabled, so the Create mock
 	// handles the update. Verify the status reflects the new comment.
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Table
@@ -138,7 +138,7 @@ func TestTable_UpdateTriggersAlter(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &current))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Table
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -167,7 +167,7 @@ func TestTable_WaitForSchemaReady(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &result))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Table
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -179,8 +179,7 @@ func TestTable_DeleteWithOrphanPolicy(t *testing.T) {
 	sfSchema := "TBL_ORPHAN_SCHEMA"
 	tblK8s := "tbl-orphan-test"
 	sfTbl := "TBL_ORPHAN_TEST"
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 	var (
 		created atomic.Bool
 		dropped atomic.Bool
@@ -215,7 +214,7 @@ func TestTable_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &current))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Table
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
 }
@@ -228,8 +227,7 @@ func TestTable_DriftDetection(t *testing.T) {
 	sfSchema := "TBL_DRIFT_SCHEMA"
 	tblK8s := "tbl-drift-test"
 	sfTbl := "TBL_DRIFT_TEST"
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 	var (
 		created    atomic.Bool
 		curComment atomic.Value
@@ -253,6 +251,8 @@ func TestTable_DriftDetection(t *testing.T) {
 	myComment := "drift table comment"
 	tbl := newTestTable(tblK8s, sfTbl, dbK8s, schemaK8s)
 	tbl.Spec.Comment = &myComment
+	useFullDefinition := true
+	tbl.Spec.ManagementPolicies.CreateOrAlter = &useFullDefinition
 	require.NoError(t, k8sClient.Create(ctx, tbl))
 	key := types.NamespacedName{Name: tblK8s, Namespace: testNamespace}
 	require.Eventually(t, func() bool {
@@ -274,6 +274,6 @@ func TestTable_DriftDetection(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &current))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Table
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }

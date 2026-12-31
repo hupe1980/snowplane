@@ -246,7 +246,7 @@ func (s *InternalStageClient) ShowByID(ctx context.Context, name SchemaObjectIde
 	}
 	defer closeRows(rows)
 
-	return scanInternalStageShowOutput(rows, name.Name())
+	return scanInternalStageShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into an InternalStageObservation.
@@ -267,8 +267,8 @@ func (s *InternalStageClient) Observe(ctx context.Context, name SchemaObjectIden
 }
 
 // scanInternalStageShowOutput scans SHOW STAGES results for a matching row.
-func scanInternalStageShowOutput(rows *sql.Rows, name string) (*v1alpha1.InternalStageShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.InternalStageShowOutput, error) {
+func scanInternalStageShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.InternalStageShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.InternalStageShowOutput, error) {
 		return &v1alpha1.InternalStageShowOutput{
 			CreatedOn:        m["created_on"],
 			Name:             m["name"],

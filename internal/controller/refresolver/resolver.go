@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,7 +33,7 @@ func WithAllowedRefNamespaces(ctx context.Context, namespaces []string) context.
 }
 
 // AllowedRefNamespacesFromContext extracts the AllowedRefNamespaces from context.
-// Returns nil if not set (no restriction).
+// Returns nil for local-only references.
 func AllowedRefNamespacesFromContext(ctx context.Context) []string {
 	v, _ := ctx.Value(allowedRefNamespacesKey).([]string)
 	return v
@@ -57,31 +58,10 @@ var ErrRefNamespaceNotAllowed = errors.New("cross-namespace reference not allowe
 // allowedRefNamespaces is the ProviderConfig's AllowedRefNamespaces list.
 // Returns nil if the reference is allowed, or ErrRefNamespaceNotAllowed if denied.
 func ValidateRefNamespace(sourceNamespace, targetNamespace string, allowedRefNamespaces []string) error {
-	// Same-namespace references are always allowed.
-	if targetNamespace == "" || targetNamespace == sourceNamespace {
+	policy := snowplanev1alpha1.ProviderConfigSpec{AllowedRefNamespaces: allowedRefNamespaces}
+	if policy.IsRefNamespaceAllowed(sourceNamespace, targetNamespace) {
 		return nil
 	}
-
-	// No restriction configured — allow all.
-	if len(allowedRefNamespaces) == 0 {
-		return nil
-	}
-
-	for _, ns := range allowedRefNamespaces {
-		if ns == "*" {
-			return nil
-		}
-
-		// "SAME" = only same-namespace; already handled above.
-		if ns == "SAME" {
-			continue
-		}
-
-		if ns == targetNamespace {
-			return nil
-		}
-	}
-
 	return fmt.Errorf("%w: namespace %q is not in allowedRefNamespaces", ErrRefNamespaceNotAllowed, targetNamespace)
 }
 
@@ -91,6 +71,14 @@ type ReferableObject interface {
 	client.Object
 	conditions.ConditionedObject
 	GetFullyQualifiedName() string
+}
+
+// A previous generation can remain Ready while a parent update is pending.
+// References must wait for the current spec and stop resolving at deletion.
+func readyForReference(obj ConditionedClientObject) bool {
+	ready := conditions.Get(obj, snowplanev1alpha1.TypeReady)
+	return obj.GetDeletionTimestamp().IsZero() && ready != nil &&
+		ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == obj.GetGeneration()
 }
 
 // ResolveLocalRef looks up a managed resource by name in the given namespace,
@@ -135,7 +123,7 @@ func ResolveLocalRef(
 		return "", fmt.Errorf("fetching reference %q: %w", name, err)
 	}
 
-	if !conditions.IsTrue(obj, snowplanev1alpha1.TypeReady) {
+	if !readyForReference(obj) || !verifyReference(ctx, obj) {
 		return "", fmt.Errorf("%w: %s %q in namespace %q", ErrReferenceNotReady, obj.GetObjectKind().GroupVersionKind().Kind, name, ns)
 	}
 
@@ -268,7 +256,7 @@ func ResolveUserRef(
 }
 
 // ResolveSecretKeyRef reads the value at the specified key from a Kubernetes Secret.
-// Cross-namespace secret references are validated against AllowedRefNamespaces from ctx (H3).
+// Object reference grants never permit cross-namespace Secret access.
 func ResolveSecretKeyRef(
 	ctx context.Context,
 	c client.Client,
@@ -276,7 +264,7 @@ func ResolveSecretKeyRef(
 	ref snowplanev1alpha1.SecretKeyReference,
 ) (string, error) {
 	// H3: Validate cross-namespace reference from context.
-	if err := ValidateRefNamespace(namespace, ref.Namespace, AllowedRefNamespacesFromContext(ctx)); err != nil {
+	if err := ValidateRefNamespace(namespace, ref.Namespace, nil); err != nil {
 		return "", err
 	}
 
@@ -407,7 +395,7 @@ func ResolveSourceRef[T interface {
 			return "", fmt.Errorf("fetching %s reference %q: %w", gvk.Kind, ref.Name, err)
 		}
 
-		if !conditions.IsTrue(obj, snowplanev1alpha1.TypeReady) {
+		if !readyForReference(obj) || !verifyReference(ctx, obj) {
 			return "", fmt.Errorf("%w: %s %q in namespace %q", ErrReferenceNotReady, gvk.Kind, ref.Name, ns)
 		}
 

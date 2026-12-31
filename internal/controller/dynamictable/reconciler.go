@@ -3,14 +3,12 @@ package dynamictable
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -93,6 +91,9 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 		ValidateImmutableFn: validateImmutableFields,
 		BuildAlterOptsFn: reconciler.MakeBuildAlterOpts(func(_ context.Context, obj *snowplanev1alpha1.DynamicTable, id snowflake.SchemaObjectIdentifier, obs *reconciler.Observation[*snowflake.DynamicTableObservation]) (reconciler.AlterOptions, error) {
 			opts := buildAlterOptions(obj, id, obs.Detail)
+			if opts.QueryChanged && !obj.Spec.ManagementPolicies.IsCreateOrAlter() {
+				return nil, fmt.Errorf("changing spec.query can reinitialize the dynamic table. Review the full definition and enable spec.managementPolicies.createOrAlter")
+			}
 			return &opts, nil
 		}),
 		ApplyObservationFn: func(obj *snowplanev1alpha1.DynamicTable, obs *reconciler.Observation[*snowflake.DynamicTableObservation]) {
@@ -100,6 +101,14 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 		},
 		DetectDriftFn: func(obj *snowplanev1alpha1.DynamicTable, obs *reconciler.Observation[*snowflake.DynamicTableObservation]) *drift.Result {
 			return detectDrift(obj, obs.Detail)
+		},
+		PostCreateFn: func(dt *snowplanev1alpha1.DynamicTable) {
+			dt.Status.QueryHash = queryHash(dt.Spec.Query)
+		},
+		PostUpdateFn: func(dt *snowplanev1alpha1.DynamicTable, altered bool, _ reconciler.AlterOptions) {
+			if altered {
+				dt.Status.QueryHash = queryHash(dt.Spec.Query)
+			}
 		},
 		LateInitializeFn: lateInitialize,
 		PreReconcileFn: func(ctx context.Context, dt *snowplanev1alpha1.DynamicTable) error {
@@ -140,72 +149,11 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.DynamicTable{},
-				".spec.databaseRef.name",
-				func(o sigs.Object) []string {
-					dt, ok := o.(*snowplanev1alpha1.DynamicTable)
-					if !ok || dt.Spec.DatabaseRef == nil {
-						return nil
-					}
-
-					return []string{dt.Spec.DatabaseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.databaseRef.name: %w", err)
-			}
-
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.DynamicTable{},
-				".spec.schemaRef.name",
-				func(o sigs.Object) []string {
-					dt, ok := o.(*snowplanev1alpha1.DynamicTable)
-					if !ok || dt.Spec.SchemaRef == nil {
-						return nil
-					}
-
-					return []string{dt.Spec.SchemaRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.schemaRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.DynamicTableList{} }, ".spec.databaseRef.name", "listing dynamic tables for database watch")),
-			)
-
-			bldr.Watches(
-				&snowplanev1alpha1.Schema{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.DynamicTableList{} }, ".spec.schemaRef.name", "listing dynamic tables for schema watch")),
-			)
-
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.DynamicTable{},
-				".spec.warehouseRef.name",
-				func(o sigs.Object) []string {
-					dt, ok := o.(*snowplanev1alpha1.DynamicTable)
-					if !ok || dt.Spec.WarehouseRef == nil {
-						return nil
-					}
-
-					return []string{dt.Spec.WarehouseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.warehouseRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Warehouse{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.DynamicTableList{} }, ".spec.warehouseRef.name", "listing dynamic tables for warehouse watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.WatchScope(&snowplanev1alpha1.DynamicTable{}, &snowplanev1alpha1.DynamicTableList{},
+			refresolver.On(&snowplanev1alpha1.Warehouse{}, ".spec.warehouseRef.name", func(o *snowplanev1alpha1.DynamicTable) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.WarehouseRef)
+			}),
+		),
 	}
 }
 
@@ -234,7 +182,7 @@ func validateImmutableFields(_ context.Context, dt *snowplanev1alpha1.DynamicTab
 		}
 
 		// refreshMode is immutable — set at CREATE time only.
-		if dt.Status.ShowOutput.RefreshMode != "" && dt.Spec.RefreshMode != nil {
+		if dt.Status.ShowOutput.RefreshMode != "" && dt.Spec.RefreshMode != nil && *dt.Spec.RefreshMode != "AUTO" {
 			if !strings.EqualFold(string(*dt.Spec.RefreshMode), dt.Status.ShowOutput.RefreshMode) {
 				return fmt.Errorf("spec.refreshMode is immutable after creation (current: %q, desired: %q)", dt.Status.ShowOutput.RefreshMode, *dt.Spec.RefreshMode)
 			}
@@ -258,8 +206,15 @@ func applyObservation(dt *snowplanev1alpha1.DynamicTable, obs *snowflake.Dynamic
 	}
 }
 
+// SHOW returns the full DDL. Compare successive manifest queries so formatting
+// of that DDL cannot trigger an expensive reinitialization on every reconcile.
+func queryHash(query string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(query)))
+}
+
 func buildCreateOptions(dt *snowplanev1alpha1.DynamicTable, id snowflake.SchemaObjectIdentifier) snowflake.CreateDynamicTableOptions {
 	opts := snowflake.CreateDynamicTableOptions{
+		UseCreateOrAlter:           dt.Spec.ManagementPolicies.IsCreateOrAlter(),
 		Name:                       id,
 		Query:                      dt.Spec.Query,
 		TargetLag:                  dt.Spec.TargetLag,
@@ -285,7 +240,10 @@ func buildCreateOptions(dt *snowplanev1alpha1.DynamicTable, id snowflake.SchemaO
 }
 
 func buildAlterOptions(dt *snowplanev1alpha1.DynamicTable, id snowflake.SchemaObjectIdentifier, obs *snowflake.DynamicTableObservation) snowflake.AlterDynamicTableOptions {
-	opts := snowflake.AlterDynamicTableOptions{Name: id}
+	opts := snowflake.AlterDynamicTableOptions{
+		Name:         id,
+		QueryChanged: dt.Status.QueryHash != "" && dt.Status.QueryHash != queryHash(dt.Spec.Query),
+	}
 	opts.UnsetFields = tracked.ComputeUnset(&dt.Spec, dt.Status.TrackedParameters)
 
 	// Target lag — always send if it differs.
@@ -295,7 +253,7 @@ func buildAlterOptions(dt *snowplanev1alpha1.DynamicTable, id snowflake.SchemaOb
 	}
 
 	// Warehouse — always send if it differs.
-	if obs.ShowOutput != nil && !strings.EqualFold(dt.Status.WarehouseName, obs.ShowOutput.Warehouse) {
+	if obs.ShowOutput != nil && dt.Status.WarehouseName != obs.ShowOutput.Warehouse {
 		wh := dt.Status.WarehouseName
 		opts.Warehouse = &wh
 	}
@@ -322,14 +280,13 @@ func buildAlterOptions(dt *snowplanev1alpha1.DynamicTable, id snowflake.SchemaOb
 		}
 	}
 
-	// DataRetentionTimeInDays — always send if specified.
-	if dt.Spec.DataRetentionTimeInDays != nil {
-		opts.DataRetentionTimeInDays = dt.Spec.DataRetentionTimeInDays
-	}
-
-	// MaxDataExtensionTimeInDays — always send if specified.
-	if dt.Spec.MaxDataExtensionTimeInDays != nil {
-		opts.MaxDataExtensionTimeInDays = dt.Spec.MaxDataExtensionTimeInDays
+	// SHOW omits retention settings. Reapply explicit values on spec changes
+	// without issuing an ALTER on every unchanged observation.
+	if dt.Spec.DataRetentionTimeInDays != nil || dt.Spec.MaxDataExtensionTimeInDays != nil {
+		if hash, err := dt.ComputeSpecHash(); err != nil || hash != dt.Status.LastAppliedSpecHash {
+			opts.DataRetentionTimeInDays = dt.Spec.DataRetentionTimeInDays
+			opts.MaxDataExtensionTimeInDays = dt.Spec.MaxDataExtensionTimeInDays
+		}
 	}
 
 	return opts
@@ -343,16 +300,13 @@ func detectDrift(dt *snowplanev1alpha1.DynamicTable, obs *snowflake.DynamicTable
 		d.CompareStringValueFold("NAME", dt.Spec.Name, obs.ShowOutput.Name, true)
 		d.CompareStringValueFold("DATABASE", snowflake.ParseDatabaseNameFromFQN(dt.Status.DatabaseName), obs.ShowOutput.DatabaseName, true)
 		d.CompareStringValueFold("SCHEMA", snowflake.ParseSchemaNameFromFQN(dt.Status.SchemaName), obs.ShowOutput.SchemaName, true)
-		// Query changes are handled via CREATE OR ALTER.
-		d.CompareStringValue("QUERY", dt.Spec.Query, obs.ShowOutput.Text, false)
-
-		if dt.Spec.RefreshMode != nil {
+		if dt.Spec.RefreshMode != nil && *dt.Spec.RefreshMode != "AUTO" {
 			d.CompareStringValueFold("REFRESH_MODE", string(*dt.Spec.RefreshMode), obs.ShowOutput.RefreshMode, true)
 		}
 
 		// Mutable fields.
 		d.CompareStringValueFold("TARGET_LAG", dt.Spec.TargetLag, obs.ShowOutput.TargetLag, false)
-		d.CompareStringValueFold("WAREHOUSE", dt.Status.WarehouseName, obs.ShowOutput.Warehouse, false)
+		d.CompareStringValue("WAREHOUSE", dt.Status.WarehouseName, obs.ShowOutput.Warehouse, false)
 		d.CompareString("COMMENT", dt.Spec.Comment, obs.ShowOutput.Comment, false)
 		d.CompareStringValue("CLUSTER_BY", strings.Join(dt.Spec.ClusterBy, ", "), obs.ShowOutput.ClusterBy, false)
 	}

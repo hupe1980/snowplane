@@ -26,7 +26,7 @@ type CreatePasswordPolicyOptions struct {
 	Name SchemaObjectIdentifier
 
 	// UseCreateOrAlter emits CREATE OR ALTER PASSWORD POLICY instead of
-	// CREATE PASSWORD POLICY IF NOT EXISTS.
+	// CREATE PASSWORD POLICY.
 	UseCreateOrAlter bool
 
 	PasswordMinLength       *int32
@@ -230,7 +230,7 @@ func (pp *PasswordPolicyClient) ShowByID(ctx context.Context, name SchemaObjectI
 	}
 	defer closeRows(rows)
 
-	return scanPasswordPolicyShowOutput(rows, name.Name())
+	return scanPasswordPolicyShowOutput(rows, name)
 }
 
 // Describe runs DESCRIBE PASSWORD POLICY and returns key-value pairs of properties.
@@ -278,8 +278,8 @@ func (pp *PasswordPolicyClient) Observe(ctx context.Context, name SchemaObjectId
 }
 
 // scanPasswordPolicyShowOutput scans SHOW PASSWORD POLICIES results for a matching row.
-func scanPasswordPolicyShowOutput(rows *sql.Rows, name string) (*v1alpha1.PasswordPolicyShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.PasswordPolicyShowOutput, error) {
+func scanPasswordPolicyShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.PasswordPolicyShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.PasswordPolicyShowOutput, error) {
 		return &v1alpha1.PasswordPolicyShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

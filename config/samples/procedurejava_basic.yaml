@@ -1,0 +1,19 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: ProcedureJava
+metadata:
+  name: orders-procedure-java
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_PROCEDURE_JAVA
+  databaseName: PRODUCT
+  schemaName: ORDERS
+  returns: VARCHAR
+  snowparkPackage: com.snowflake:snowpark:latest
+  runtimeVersion: '17'
+  handler: Review.run
+  body: class Review { public static String run(com.snowflake.snowpark_java.Session session) { return "ok"; } }

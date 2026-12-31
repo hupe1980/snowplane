@@ -1,4 +1,4 @@
-{{- if .Values.metrics.prometheusRule.enabled }}
+{{- if and .Values.metrics.enabled .Values.metrics.prometheusRule.enabled }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -22,7 +22,7 @@ spec:
             summary: "High reconcile error rate for {{`{{ $labels.controller }}`}}"
             description: "Controller {{`{{ $labels.controller }}`}} has an error rate above 0.1 ops/s for 5 minutes."
         - alert: SnowplaneCircuitBreakerOpen
-          expr: snowplane_circuit_breaker_state > 0
+          expr: snowplane_circuit_breaker_state == 1
           for: 2m
           labels:
             severity: critical

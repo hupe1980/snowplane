@@ -6,7 +6,7 @@
 // Prerequisites:
 //
 //	docker, helm (for chart deployment)
-//	source .env  (SNOWFLAKE_* variables)
+//	Dedicated sandbox scope, role and cleanup ledger as checked by preflight.Open
 //	go test -tags e2e -v -timeout 15m -count=1 ./test/e2e/
 package e2e
 
@@ -16,28 +16,29 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/pem"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/snowflakedb/gosnowflake"
+	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go/modules/k3s"
 
 	"github.com/hupe1980/snowplane/internal/clients/snowflake/sqlbuilder"
+	"github.com/hupe1980/snowplane/test/e2e/preflight"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -48,7 +49,6 @@ const (
 	defaultInterval = 2 * time.Second
 	testNamespace   = "snowplane-system"
 	providerName    = "default"
-	sfPrefix        = "SNOWPLANE_E2E_"
 
 	// k3s image to use for the testcontainer.
 	k3sImage = "rancher/k3s:v1.31.6-k3s1"
@@ -57,6 +57,8 @@ const (
 )
 
 var (
+	liveRun       *preflight.Run
+	sequence      atomic.Uint64
 	k8sClient     kubernetes.Interface
 	dynamicClient dynamic.Interface
 	sfDB          *sql.DB
@@ -103,9 +105,6 @@ var (
 	gvrGrantPrivilegesToDatabaseRole = schema.GroupVersionResource{
 		Group: "snowplane.hupe1980.github.io", Version: "v1alpha1", Resource: "grantprivilegestodatabaseroles",
 	}
-	gvrGrantPrivilegesToShare = schema.GroupVersionResource{
-		Group: "snowplane.hupe1980.github.io", Version: "v1alpha1", Resource: "grantprivilegestoshares",
-	}
 	gvrNetworkPolicy = schema.GroupVersionResource{
 		Group: "snowplane.hupe1980.github.io", Version: "v1alpha1", Resource: "networkpolicies",
 	}
@@ -114,9 +113,6 @@ var (
 	}
 	gvrPasswordPolicy = schema.GroupVersionResource{
 		Group: "snowplane.hupe1980.github.io", Version: "v1alpha1", Resource: "passwordpolicies",
-	}
-	gvrTag = schema.GroupVersionResource{
-		Group: "snowplane.hupe1980.github.io", Version: "v1alpha1", Resource: "tags",
 	}
 	gvrTask = schema.GroupVersionResource{
 		Group: "snowplane.hupe1980.github.io", Version: "v1alpha1", Resource: "tasks",
@@ -133,16 +129,37 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	sfAccount = requireEnv("SNOWFLAKE_ACCOUNT")
-	sfUser = requireEnv("SNOWFLAKE_USER")
+	flag.Parse()
+	// Listing the suite and the standard compile-only selection are offline.
+	if flag.Lookup("test.list").Value.String() != "" || flag.Lookup("test.run").Value.String() == "^$" {
+		os.Exit(m.Run())
+	}
+	os.Exit(runSuite(m))
+}
+
+func runSuite(m *testing.M) (exitCode int) {
+	run, err := preflight.Open(os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	liveRun = run
+	defer func() {
+		if err := run.Close(); err != nil {
+			fmt.Fprintln(os.Stderr, "unable to close cleanup ledger")
+			exitCode = 1
+		}
+	}()
+	sfAccount, sfUser, sfRole = run.Account, run.User, run.Role
 	sfPassword = os.Getenv("SNOWFLAKE_PASSWORD")
 	sfPrivateKey = os.Getenv("SNOWFLAKE_PRIVATE_KEY")
-	sfRole = envOrDefault("SNOWFLAKE_ROLE", "SYSADMIN")
-	sfWarehouse = os.Getenv("SNOWFLAKE_WAREHOUSE") // optional; many DDL ops work without one
-
-	if sfPassword == "" && sfPrivateKey == "" {
-		fmt.Fprintf(os.Stderr, "either SNOWFLAKE_PASSWORD or SNOWFLAKE_PRIVATE_KEY must be set\n")
-		os.Exit(1)
+	sfWarehouse = os.Getenv("SNOWFLAKE_WAREHOUSE")
+	// Do not forward authentication material to helper subprocesses.
+	_ = os.Unsetenv("SNOWFLAKE_PASSWORD")
+	_ = os.Unsetenv("SNOWFLAKE_PRIVATE_KEY")
+	if (sfPassword == "") == (sfPrivateKey == "") {
+		fmt.Fprintln(os.Stderr, "set exactly one of SNOWFLAKE_PASSWORD or SNOWFLAKE_PRIVATE_KEY")
+		return 1
 	}
 
 	sfConfig := &gosnowflake.Config{
@@ -156,8 +173,8 @@ func TestMain(m *testing.M) {
 	case sfPrivateKey != "":
 		key, err := parsePrivateKeyPEM(sfPrivateKey)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to parse private key: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintln(os.Stderr, "failed to parse private key")
+			return 1
 		}
 		sfConfig.Authenticator = gosnowflake.AuthTypeJwt
 		sfConfig.PrivateKey = key
@@ -167,22 +184,29 @@ func TestMain(m *testing.M) {
 
 	dsn, err := gosnowflake.DSN(sfConfig)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to build DSN: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintln(os.Stderr, "failed to build DSN")
+		return 1
 	}
 
 	sfDB, err = sql.Open("snowflake", dsn)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to open Snowflake connection: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintln(os.Stderr, "failed to open Snowflake connection")
+		return 1
 	}
 
 	pingCtx, pingCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer pingCancel()
 
-	if err := sfDB.PingContext(pingCtx); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to ping Snowflake: %v\n", err)
-		os.Exit(1)
+	defer func() { _ = sfDB.Close() }()
+	var org, account, user, role string
+	err = sfDB.QueryRowContext(pingCtx, "SELECT CURRENT_ORGANIZATION_NAME(), CURRENT_ACCOUNT_NAME(), CURRENT_USER(), CURRENT_ROLE()").Scan(&org, &account, &user, &role)
+	if err != nil || run.CheckSession(org+"-"+account, user, role) != nil {
+		fmt.Fprintln(os.Stderr, "sandbox session identity check failed")
+		return 1
+	}
+	if err := run.Record("provision", "isolated-cluster", run.Prefix); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 
 	// — Locate repo root (for Dockerfile and Helm chart) —
@@ -198,7 +222,7 @@ func TestMain(m *testing.M) {
 		"--no-cache",
 		"-t", operatorImage, "."); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to build Docker image: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// — Start k3s testcontainer —
@@ -208,13 +232,17 @@ func TestMain(m *testing.M) {
 	k3sContainer, err := k3s.Run(ctx, k3sImage)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start k3s container: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	defer func() {
 		fmt.Println("==> Terminating k3s testcontainer")
 		if err := k3sContainer.Terminate(ctx); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to terminate k3s container: %v\n", err)
+			fmt.Fprintln(os.Stderr, "failed to terminate k3s container")
+			exitCode = 1
+		} else if err := run.Record("removed", "isolated-cluster", run.Prefix); err != nil {
+			exitCode = 1
+			fmt.Fprintln(os.Stderr, err)
 		}
 	}()
 
@@ -222,30 +250,30 @@ func TestMain(m *testing.M) {
 	fmt.Println("==> Loading operator image into k3s")
 	if err := k3sContainer.LoadImages(ctx, operatorImage); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load image into k3s: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// — Extract kubeconfig and write to temp file (for helm + k8s clients) —
 	kubeConfigBytes, err := k3sContainer.GetKubeConfig(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to get kubeconfig from k3s: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	kubeconfigFile, err := os.CreateTemp("", "snowplane-e2e-kubeconfig-*.yaml")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to create temp kubeconfig: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
-	defer os.Remove(kubeconfigFile.Name())
+	defer func() { _ = os.Remove(kubeconfigFile.Name()) }()
 
 	if _, err := kubeconfigFile.Write(kubeConfigBytes); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to write kubeconfig: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	if err := kubeconfigFile.Close(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to close kubeconfig file: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	kubeconfigPath := kubeconfigFile.Name()
@@ -254,26 +282,26 @@ func TestMain(m *testing.M) {
 	config, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to build kubeconfig: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	k8sClient, err = kubernetes.NewForConfig(config)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to create kubernetes client: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	dynamicClient, err = dynamic.NewForConfig(config)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to create dynamic client: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// — Wait for k3s to be fully ready —
 	fmt.Println("==> Waiting for k3s cluster to be ready")
 	if err := waitForClusterReady(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "k3s cluster not ready: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// — Install CRDs via kubectl apply —
@@ -281,7 +309,7 @@ func TestMain(m *testing.M) {
 	crdDir := filepath.Join(repoRoot, "config", "crd", "bases")
 	if err := runCmd(repoRoot, "kubectl", "--kubeconfig", kubeconfigPath, "apply", "--server-side", "--force-conflicts", "-f", crdDir); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to install CRDs: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// — Deploy operator via Helm —
@@ -303,7 +331,7 @@ func TestMain(m *testing.M) {
 		"--wait", "--timeout", "120s",
 	); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to deploy Helm chart: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// — Wait for operator deployment to be ready —
@@ -312,14 +340,14 @@ func TestMain(m *testing.M) {
 		"-n", testNamespace, "rollout", "status", "deployment/snowplane", "--timeout=120s",
 	); err != nil {
 		fmt.Fprintf(os.Stderr, "operator deployment not ready: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// — Create Snowflake credentials Secret + ProviderConfig —
 	fmt.Println("==> Creating Snowflake credentials and ProviderConfig")
-	if err := setupSnowflakeCredentials(ctx, kubeconfigPath, repoRoot); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to setup credentials: %v\n", err)
-		os.Exit(1)
+	if err := setupSnowflakeCredentials(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "failed to configure sandbox provider")
+		return 1
 	}
 
 	// — Wait for ProviderConfig to become Ready before running tests —
@@ -338,52 +366,13 @@ func TestMain(m *testing.M) {
 		time.Sleep(defaultInterval)
 	}
 	if !pcReady {
-		fmt.Fprintf(os.Stderr, "ProviderConfig 'default' did not become Ready within %v\n%s\n", defaultTimeout, dumpConditions(gvrProviderConfig, "default"))
-		// Dump controller logs before exiting.
-		fmt.Fprintln(os.Stderr, "==> Dumping controller pod logs (ProviderConfig not ready)")
-		_ = runCmd(repoRoot, "kubectl", "--kubeconfig", kubeconfigPath,
-			"-n", testNamespace, "logs", "-l", "app.kubernetes.io/name=snowplane", "--tail=200")
-		_ = runCmd(repoRoot, "kubectl", "--kubeconfig", kubeconfigPath,
-			"-n", testNamespace, "get", "pods", "-o", "wide")
-		os.Exit(1)
+		fmt.Fprintln(os.Stderr, "sandbox ProviderConfig did not become Ready")
+		return 1
 	}
-	fmt.Println("==> ProviderConfig is Ready")
-
-	fmt.Println("==> Setup complete, running E2E tests")
-	code := m.Run()
-
-	// Dump controller logs for debugging on failure.
-	if code != 0 {
-		fmt.Println("==> Dumping controller pod logs (test failure)")
-		if err := runCmd(repoRoot, "kubectl", "--kubeconfig", kubeconfigPath,
-			"-n", testNamespace, "logs", "-l", "app.kubernetes.io/name=snowplane", "--tail=500"); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to dump controller logs: %v\n", err)
-		}
-	}
-
-	cleanupK8sCRs()
-	cleanupSnowflake()
-
-	if err := sfDB.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: failed to close Snowflake connection: %v\n", err)
-	}
-	os.Exit(code)
-}
-
-func requireEnv(key string) string {
-	v := os.Getenv(key)
-	if v == "" {
-		fmt.Fprintf(os.Stderr, "required environment variable %s is not set\n", key)
-		os.Exit(1)
-	}
-	return v
-}
-
-func envOrDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
+	// The disposable cluster is terminated by the deferred cleanup above.
+	// Retained remote objects stay in the ledger for the designated owner.
+	// Never sweep the account by prefix or bypass controller finalizers.
+	return m.Run()
 }
 
 // ---------------------------------------------------------------------------
@@ -409,7 +398,9 @@ func findRepoRoot() string {
 
 // runCmd executes a command with stdout/stderr forwarded to the test process.
 func runCmd(dir string, name string, args ...string) error {
-	cmd := exec.Command(name, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -448,87 +439,42 @@ func waitForClusterReady(ctx context.Context) error {
 
 // setupSnowflakeCredentials creates the Secret and ProviderConfig CR that the
 // operator needs to connect to Snowflake.
-func setupSnowflakeCredentials(ctx context.Context, kubeconfigPath, repoRoot string) error {
-	// Determine authentication type.
-	var authType, secretKey, secretValue string
-
-	switch {
-	case sfPrivateKey != "":
-		authType = "KeyPair"
-		secretKey = "privateKey"
-		secretValue = sfPrivateKey
-	default:
-		authType = "UsernamePassword"
-		secretKey = "password"
-		secretValue = sfPassword
+func setupSnowflakeCredentials(ctx context.Context) error {
+	authType, secretKey, value := "UsernamePassword", "password", sfPassword
+	if sfPrivateKey != "" {
+		authType, secretKey, value = "KeyPair", "privateKey", sfPrivateKey
 	}
-
-	// Delete any existing secret (ignore errors).
-	_ = runCmd(repoRoot, "kubectl", "--kubeconfig", kubeconfigPath,
-		"-n", testNamespace, "delete", "secret", "snowflake-credentials", "--ignore-not-found")
-
-	// L-5: Write credentials to a temporary file and use --from-file to avoid
-	// leaking secrets in process listings (/proc/*/cmdline) and shell history.
-	// This also correctly handles multiline PEM private keys.
-	credFile, err := os.CreateTemp("", "snowplane-cred-*")
+	// Only the fresh cluster receives this secret. Do not copy it to a
+	// temporary file, child process, command line or provider manifest.
+	const secretName = "snowflake-credentials"
+	if err := liveRun.Record("configure", "cluster-secret", liveRun.Prefix); err != nil {
+		return err
+	}
+	_, err := k8sClient.CoreV1().Secrets(testNamespace).Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: testNamespace},
+		Data:       map[string][]byte{secretKey: []byte(value)},
+	}, metav1.CreateOptions{})
 	if err != nil {
-		return fmt.Errorf("creating temporary credential file: %w", err)
+		return err
 	}
-	defer os.Remove(credFile.Name())
-
-	if _, err := credFile.WriteString(secretValue); err != nil {
-		credFile.Close()
-		return fmt.Errorf("writing credential to temp file: %w", err)
+	spec := map[string]any{
+		"account": sfAccount, "user": sfUser, "role": sfRole, "authenticationType": authType,
+		"credentials": map[string]any{"secretRef": map[string]any{"name": secretName, "key": secretKey}},
 	}
-
-	if err := credFile.Close(); err != nil {
-		return fmt.Errorf("closing temp credential file: %w", err)
-	}
-
-	// Create the credentials secret from file (credentials never appear in argv).
-	if err := runCmd(repoRoot, "kubectl", "--kubeconfig", kubeconfigPath,
-		"-n", testNamespace, "create", "secret", "generic", "snowflake-credentials",
-		fmt.Sprintf("--from-file=%s=%s", secretKey, credFile.Name()),
-	); err != nil {
-		return fmt.Errorf("failed to create secret: %w", err)
-	}
-
-	// Build ProviderConfig YAML.
-	warehouseLine := ""
 	if sfWarehouse != "" {
-		warehouseLine = fmt.Sprintf("  warehouse: %q\n", sfWarehouse)
+		spec["warehouse"] = sfWarehouse
 	}
-
-	providerYAML := fmt.Sprintf(`apiVersion: snowplane.hupe1980.github.io/v1alpha1
-kind: ProviderConfig
-metadata:
-  name: default
-  namespace: %s
-spec:
-  account: %q
-  user: %q
-  role: %q
-%s  authenticationType: %s
-  credentials:
-    secretRef:
-      name: snowflake-credentials
-      key: %s
-`, testNamespace, sfAccount, sfUser, sfRole, warehouseLine, authType, secretKey)
-
-	// Apply via kubectl (pipe YAML through stdin).
-	cmd := exec.Command("kubectl", "--kubeconfig", kubeconfigPath, "apply", "-f", "-")
-	cmd.Dir = repoRoot
-	cmd.Stdin = strings.NewReader(providerYAML)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	fmt.Printf("    + kubectl apply ProviderConfig (%s)\n", authType)
-
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to apply ProviderConfig: %w", err)
+	if err := liveRun.Record("configure", "provider", liveRun.Prefix); err != nil {
+		return err
 	}
-
-	return nil
+	_, err = dynamicClient.Resource(gvrProviderConfig).Namespace(testNamespace).Create(ctx, &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": gvrProviderConfig.GroupVersion().String(), "kind": "ProviderConfig",
+			"metadata": map[string]any{"namespace": testNamespace, "name": providerName},
+			"spec":     spec,
+		},
+	}, metav1.CreateOptions{})
+	return err
 }
 
 // ---------------------------------------------------------------------------
@@ -537,49 +483,52 @@ spec:
 
 func sfExec(t *testing.T, query string) {
 	t.Helper()
+	// These fixtures use one statement with quoted, run-scoped identifiers.
+	// Keep the statement body out of both the ledger and test failure output.
+	parts := strings.Split(query, `"`)
+	require.GreaterOrEqual(t, len(parts), 3)
+	require.NotContains(t, query, ";")
+	for i := 1; i < len(parts); i += 2 {
+		require.NoError(t, liveRun.Record("sql-intent", "fixture", parts[i]))
+	}
 	execCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err := sfDB.ExecContext(execCtx, query)
-	require.NoError(t, err, "Snowflake exec failed: %s", query)
+	if _, err := sfDB.ExecContext(execCtx, query); err != nil {
+		t.Fatal("sandbox statement failed")
+	}
 }
 
 func sfExists(t *testing.T, resourceType, name string) bool {
 	t.Helper()
-	qCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	query := fmt.Sprintf("SHOW %s LIKE '%s'", resourceType, sqlbuilder.EscapeLikePattern(name))
-	rows, err := sfDB.QueryContext(qCtx, query)
-	if err != nil {
-		return false
-	}
-	defer rows.Close()
-	return rows.Next()
+	return showExists(t, fmt.Sprintf("SHOW %s LIKE '%s'", resourceType, sqlbuilder.EscapeLikePattern(name)))
 }
 
 func sfExistsInDB(t *testing.T, resourceType, dbName, name string) bool {
 	t.Helper()
-	qCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	query := fmt.Sprintf("SHOW %s LIKE '%s' IN DATABASE %s", resourceType, sqlbuilder.EscapeLikePattern(name), sqlbuilder.QuoteIdentifier(dbName))
-	rows, err := sfDB.QueryContext(qCtx, query)
-	if err != nil {
-		return false
-	}
-	defer rows.Close()
-	return rows.Next()
+	return showExists(t, fmt.Sprintf("SHOW %s LIKE '%s' IN DATABASE %s", resourceType, sqlbuilder.EscapeLikePattern(name), sqlbuilder.QuoteIdentifier(dbName)))
 }
 
 func sfExistsInSchema(t *testing.T, resourceType, dbName, schemaName, name string) bool {
 	t.Helper()
+	return showExists(t, fmt.Sprintf("SHOW %s LIKE '%s' IN SCHEMA %s.%s", resourceType, sqlbuilder.EscapeLikePattern(name), sqlbuilder.QuoteIdentifier(dbName), sqlbuilder.QuoteIdentifier(schemaName)))
+}
+
+// A failed SHOW cannot establish absence, especially during cleanup.
+func showExists(t *testing.T, query string) bool {
+	t.Helper()
 	qCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	query := fmt.Sprintf("SHOW %s LIKE '%s' IN SCHEMA %s.%s", resourceType, sqlbuilder.EscapeLikePattern(name), sqlbuilder.QuoteIdentifier(dbName), sqlbuilder.QuoteIdentifier(schemaName))
 	rows, err := sfDB.QueryContext(qCtx, query)
 	if err != nil {
+		t.Error("could not verify Snowflake object existence")
 		return false
 	}
-	defer rows.Close()
-	return rows.Next()
+	defer func() { _ = rows.Close() }()
+	exists := rows.Next()
+	if rows.Err() != nil {
+		t.Error("could not read Snowflake object status")
+	}
+	return exists
 }
 
 func sfGetComment(t *testing.T, resourceType, name string) string {
@@ -591,7 +540,7 @@ func sfGetComment(t *testing.T, resourceType, name string) string {
 	if err != nil {
 		return ""
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		return ""
 	}
@@ -624,7 +573,7 @@ func sfGetSchemaComment(t *testing.T, dbName, schemaName string) string {
 	if err != nil {
 		return ""
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		return ""
 	}
@@ -650,113 +599,29 @@ func sfGetSchemaComment(t *testing.T, dbName, schemaName string) string {
 
 func sfDrop(t *testing.T, resourceType, name string) {
 	t.Helper()
-	dropCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, _ = sfDB.ExecContext(dropCtx, fmt.Sprintf("DROP %s IF EXISTS %s", resourceType, sqlbuilder.QuoteIdentifier(name)))
+	dropFixture(t, resourceType, name)
 }
 
 func sfDropInSchema(t *testing.T, resourceType, dbName, schemaName, name string) {
 	t.Helper()
-	dropCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, _ = sfDB.ExecContext(dropCtx, fmt.Sprintf("DROP %s IF EXISTS %s.%s.%s", resourceType, sqlbuilder.QuoteIdentifier(dbName), sqlbuilder.QuoteIdentifier(schemaName), sqlbuilder.QuoteIdentifier(name)))
+	dropFixture(t, resourceType, dbName, schemaName, name)
 }
 
-// cleanupK8sCRs deletes all Snowplane CRs from the test namespace.
-// This prevents orphaned CRs from prior test runs from continuing to
-// reconcile (and generating Snowflake queries) after the tests finish.
-func cleanupK8sCRs() {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+func dropFixture(t *testing.T, kind string, names ...string) {
+	t.Helper()
+	require.Contains(t, []string{"DATABASE", "INTEGRATION", "WAREHOUSE", "TABLE"}, kind)
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		require.NoError(t, liveRun.Record("cleanup-intent", kind, name))
+		quoted[i] = sqlbuilder.QuoteIdentifier(name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
-	// Delete in dependency order: children first, then parents.
-	gvrs := []schema.GroupVersionResource{
-		gvrFieldExport,
-		gvrGrantPrivilegesToAccountRole,
-		gvrGrantPrivilegesToDatabaseRole,
-		gvrGrantPrivilegesToShare,
-		gvrStreamOnTable,
-		gvrTask,
-		gvrMaskingPolicy,
-		gvrPasswordPolicy,
-		gvrTag,
-		gvrNetworkPolicy,
-		gvrAPIIntegration,
-		gvrView,
-		gvrTable,
-		gvrSchema,
-		gvrDatabaseRole,
-		gvrAccountRole,
-		gvrUser,
-		gvrWarehouse,
-		gvrDatabase,
+	if _, err := sfDB.ExecContext(ctx, "DROP "+kind+" IF EXISTS "+strings.Join(quoted, ".")); err != nil {
+		t.Error("sandbox fixture cleanup failed, see the protected ledger")
+		return
 	}
-
-	for _, gvr := range gvrs {
-		list, err := dynamicClient.Resource(gvr).Namespace(testNamespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to list %s: %v\n", gvr.Resource, err)
-			continue
-		}
-
-		for i := range list.Items {
-			name := list.Items[i].GetName()
-			// Remove finalizers so deletion isn't blocked by a controller
-			// that may be shutting down or already gone.
-			item := &list.Items[i]
-			if len(item.GetFinalizers()) > 0 {
-				item.SetFinalizers(nil)
-				_, _ = dynamicClient.Resource(gvr).Namespace(testNamespace).Update(ctx, item, metav1.UpdateOptions{})
-			}
-
-			_ = dynamicClient.Resource(gvr).Namespace(testNamespace).Delete(ctx, name, metav1.DeleteOptions{})
-		}
-	}
-}
-
-func cleanupSnowflake() {
-	cleanCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	resourceTypes := []string{"STREAMS", "TASKS", "MASKING POLICIES", "PASSWORD POLICIES", "TAGS", "VIEWS", "TABLES", "STAGES", "SCHEMAS", "NETWORK POLICIES", "INTEGRATIONS", "DATABASES", "WAREHOUSES", "USERS", "ROLES"}
-	for _, rt := range resourceTypes {
-		rows, err := sfDB.QueryContext(cleanCtx, fmt.Sprintf("SHOW %s LIKE '%s%%'", rt, sqlbuilder.EscapeLikePattern(sfPrefix)))
-		if err != nil {
-			continue
-		}
-		cols, _ := rows.Columns()
-		nameIdx := -1
-		for i, c := range cols {
-			if strings.EqualFold(c, "name") {
-				nameIdx = i
-				break
-			}
-		}
-		if nameIdx < 0 {
-			rows.Close()
-			continue
-		}
-		var names []string
-		for rows.Next() {
-			vals := make([]interface{}, len(cols))
-			valPtrs := make([]interface{}, len(cols))
-			for i := range vals {
-				valPtrs[i] = &vals[i]
-			}
-			if err := rows.Scan(valPtrs...); err == nil {
-				if vals[nameIdx] != nil {
-					names = append(names, fmt.Sprintf("%v", vals[nameIdx]))
-				}
-			}
-		}
-		rows.Close()
-		singular := strings.TrimSuffix(rt, "S")
-		if rt == "DATABASES" {
-			singular = "DATABASE"
-		}
-		for _, n := range names {
-			_, _ = sfDB.ExecContext(cleanCtx, fmt.Sprintf("DROP %s IF EXISTS \"%s\" CASCADE", singular, n))
-		}
-	}
+	require.NoError(t, liveRun.Record("removed", kind, names[len(names)-1]))
 }
 
 // ---------------------------------------------------------------------------
@@ -770,10 +635,29 @@ func createCR(t *testing.T, gvr schema.GroupVersionResource, obj *unstructured.U
 		ns = testNamespace
 		obj.SetNamespace(ns)
 	}
+	require.Equal(t, testNamespace, ns)
+	resource := gvr.Resource
+	require.NoError(t, liveRun.Record("create-intent", resource, obj.GetName()))
+	if target, found, err := unstructured.NestedString(obj.Object, "spec", "name"); err != nil {
+		t.Fatal("invalid fixture name")
+	} else if found {
+		require.NoError(t, liveRun.Record("remote-intent", resource, target))
+	}
+	// Opt in only for fixtures whose tests explicitly exercise typed cleanup.
+	if gvr != gvrDatabase && gvr != gvrSchema && gvr != gvrFieldExport {
+		if _, found, _ := unstructured.NestedString(obj.Object, "spec", "deletionPolicy"); !found {
+			withDeletionPolicy(obj, "Delete")
+		}
+	}
 	created, err := dynamicClient.Resource(gvr).Namespace(ns).Create(context.Background(), obj, metav1.CreateOptions{})
 	require.NoError(t, err, "failed to create %s/%s", gvr.Resource, obj.GetName())
 	return func() {
-		_ = dynamicClient.Resource(gvr).Namespace(ns).Delete(context.Background(), created.GetName(), metav1.DeleteOptions{})
+		_, err := dynamicClient.Resource(gvr).Namespace(ns).Get(context.Background(), created.GetName(), metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return
+		}
+		require.NoError(t, err)
+		deleteCR(t, gvr, created.GetName())
 	}
 }
 
@@ -788,12 +672,14 @@ func updateCR(t *testing.T, gvr schema.GroupVersionResource, name string, mutate
 	t.Helper()
 	obj := getCR(t, gvr, name)
 	mutate(obj)
+	require.NoError(t, liveRun.Record("update-intent", gvr.Resource, name))
 	_, err := dynamicClient.Resource(gvr).Namespace(testNamespace).Update(context.Background(), obj, metav1.UpdateOptions{})
 	require.NoError(t, err, "failed to update %s/%s", gvr.Resource, name)
 }
 
 func deleteCR(t *testing.T, gvr schema.GroupVersionResource, name string) {
 	t.Helper()
+	require.NoError(t, liveRun.Record("delete-intent", gvr.Resource, name))
 	err := dynamicClient.Resource(gvr).Namespace(testNamespace).Delete(context.Background(), name, metav1.DeleteOptions{})
 	if apierrors.IsNotFound(err) {
 		return
@@ -803,61 +689,14 @@ func deleteCR(t *testing.T, gvr schema.GroupVersionResource, name string) {
 		_, getErr := dynamicClient.Resource(gvr).Namespace(testNamespace).Get(context.Background(), name, metav1.GetOptions{})
 		return apierrors.IsNotFound(getErr)
 	}, defaultTimeout, defaultInterval, "CR %s/%s was not deleted in time", gvr.Resource, name)
+	require.NoError(t, liveRun.Record("cr-removed", gvr.Resource, name))
 }
 
 func waitForReady(t *testing.T, gvr schema.GroupVersionResource, name string) {
 	t.Helper()
-
-	// If the controller hasn't produced any status conditions after a grace
-	// period, the informer cache may not have delivered the initial Create
-	// event yet (cold-start race).  Touching an annotation forces an Update
-	// event that re-enqueues the CR without changing its desired state.
-	nudgeOnce := sync.OnceFunc(func() {
-		obj, err := dynamicClient.Resource(gvr).Namespace(testNamespace).Get(context.Background(), name, metav1.GetOptions{})
-		if err != nil {
-			return
-		}
-		conditions, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
-		if len(conditions) > 0 {
-			return // controller already processing
-		}
-		ann := obj.GetAnnotations()
-		if ann == nil {
-			ann = make(map[string]string)
-		}
-		ann["snowplane.hupe1980.github.io/nudge"] = time.Now().Format(time.RFC3339)
-		obj.SetAnnotations(ann)
-		_, _ = dynamicClient.Resource(gvr).Namespace(testNamespace).Update(context.Background(), obj, metav1.UpdateOptions{})
-	})
-
-	start := time.Now()
 	require.Eventually(t, func() bool {
-		if time.Since(start) > 30*time.Second {
-			nudgeOnce()
-		}
 		return isReady(gvr, name)
-	}, defaultTimeout, defaultInterval, "%s/%s did not become Ready\n%s", gvr.Resource, name, dumpConditions(gvr, name))
-}
-
-// dumpConditions returns a formatted string of all status conditions for diagnostics.
-func dumpConditions(gvr schema.GroupVersionResource, name string) string {
-	obj, err := dynamicClient.Resource(gvr).Namespace(testNamespace).Get(context.Background(), name, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Sprintf("  (could not fetch CR: %v)", err)
-	}
-	conditions, found, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
-	if !found || len(conditions) == 0 {
-		return "  (no status conditions found)"
-	}
-	var lines []string
-	for _, c := range conditions {
-		cm, ok := c.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("  type=%v status=%v reason=%v message=%v", cm["type"], cm["status"], cm["reason"], cm["message"]))
-	}
-	return strings.Join(lines, "\n")
+	}, defaultTimeout, defaultInterval, "%s/%s did not become Ready", gvr.Resource, name)
 }
 
 func isReady(gvr schema.GroupVersionResource, name string) bool {
@@ -874,7 +713,7 @@ func isReady(gvr schema.GroupVersionResource, name string) bool {
 		if !ok {
 			continue
 		}
-		if cm["type"] == "Ready" && cm["status"] == "True" {
+		if obj.GetDeletionTimestamp() == nil && cm["type"] == "Ready" && cm["status"] == "True" && cm["observedGeneration"] == obj.GetGeneration() {
 			return true
 		}
 	}
@@ -912,13 +751,6 @@ func getConditionReason(t *testing.T, gvr schema.GroupVersionResource, name, con
 	return ""
 }
 
-func getConfigMap(t *testing.T, ns, name string) *corev1.ConfigMap {
-	t.Helper()
-	cm, err := k8sClient.CoreV1().ConfigMaps(ns).Get(context.Background(), name, metav1.GetOptions{})
-	require.NoError(t, err)
-	return cm
-}
-
 func getSecret(t *testing.T, ns, name string) *corev1.Secret {
 	t.Helper()
 	s, err := k8sClient.CoreV1().Secrets(ns).Get(context.Background(), name, metav1.GetOptions{})
@@ -949,10 +781,6 @@ func waitForCRDeleted(t *testing.T, gvr schema.GroupVersionResource, name string
 		_, err := dynamicClient.Resource(gvr).Namespace(testNamespace).Get(context.Background(), name, metav1.GetOptions{})
 		return apierrors.IsNotFound(err)
 	}, defaultTimeout, defaultInterval, "%s/%s still exists", gvr.Resource, name)
-}
-
-func getNSName(name string) types.NamespacedName {
-	return types.NamespacedName{Namespace: testNamespace, Name: name}
 }
 
 // ---------------------------------------------------------------------------
@@ -1298,37 +1126,6 @@ func newMaskingPolicyCR(name, sfName, dbRefName, schemaRefName, body string) *un
 	}
 }
 
-func newTagCR(name, sfName, dbRefName, schemaRefName, comment string, allowedValues []interface{}) *unstructured.Unstructured {
-	spec := map[string]interface{}{
-		"name":    sfName,
-		"comment": comment,
-		"databaseRef": map[string]interface{}{
-			"name": dbRefName,
-		},
-		"schemaRef": map[string]interface{}{
-			"name": schemaRefName,
-		},
-		"providerRef": map[string]interface{}{
-			"name": providerName,
-		},
-	}
-	if len(allowedValues) > 0 {
-		spec["allowedValues"] = allowedValues
-	}
-
-	return &unstructured.Unstructured{
-		Object: map[string]interface{}{
-			"apiVersion": "snowplane.hupe1980.github.io/v1alpha1",
-			"kind":       "Tag",
-			"metadata": map[string]interface{}{
-				"name":      name,
-				"namespace": testNamespace,
-			},
-			"spec": spec,
-		},
-	}
-}
-
 func newTaskCR(name, sfName, dbRefName, schemaRefName, warehouseName, sqlStatement string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{
 		Object: map[string]interface{}{
@@ -1422,9 +1219,10 @@ func sfGrantExists(t *testing.T, roleName, privilege, grantedOn, objectName stri
 	query := fmt.Sprintf("SHOW GRANTS TO ROLE %s", sqlbuilder.QuoteIdentifier(roleName))
 	rows, err := sfDB.QueryContext(qCtx, query)
 	if err != nil {
+		t.Error("could not verify grant")
 		return false
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	cols, _ := rows.Columns()
 	for rows.Next() {
@@ -1434,6 +1232,7 @@ func sfGrantExists(t *testing.T, roleName, privilege, grantedOn, objectName stri
 			ptrs[i] = &vals[i]
 		}
 		if err := rows.Scan(ptrs...); err != nil {
+			t.Error("could not read verification result")
 			continue
 		}
 		colMap := make(map[string]string, len(cols))
@@ -1448,17 +1247,10 @@ func sfGrantExists(t *testing.T, roleName, privilege, grantedOn, objectName stri
 			return true
 		}
 	}
-	return false
-}
-
-func withAnnotation(obj *unstructured.Unstructured, key, value string) *unstructured.Unstructured {
-	annotations := obj.GetAnnotations()
-	if annotations == nil {
-		annotations = make(map[string]string)
+	if rows.Err() != nil {
+		t.Error("could not verify grant")
 	}
-	annotations[key] = value
-	obj.SetAnnotations(annotations)
-	return obj
+	return false
 }
 
 func withDeletionPolicy(obj *unstructured.Unstructured, policy string) *unstructured.Unstructured {
@@ -1467,7 +1259,7 @@ func withDeletionPolicy(obj *unstructured.Unstructured, policy string) *unstruct
 }
 
 func uniqueName(base string) string {
-	return fmt.Sprintf("%s%s_%d", sfPrefix, strings.ToUpper(base), time.Now().UnixNano()%100000)
+	return fmt.Sprintf("%s%s_%d", liveRun.Prefix, strings.ToUpper(base), sequence.Add(1))
 }
 
 func k8sName(sfName string) string {

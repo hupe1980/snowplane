@@ -263,6 +263,7 @@ func TestReconcile_ExistingGrantInSync(t *testing.T) {
 
 	r := newTestReconciler(mock, grant, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, grant, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("my-grant", "default"))
 	require.NoError(t, err)
 
@@ -285,7 +286,9 @@ func TestReconcile_RevokeGrant(t *testing.T) {
 	revokeCalled := false
 
 	mock := &mockService{
-		revokeFn: func(_ context.Context, opts snowflake.RevokeGrantOptions) error {
+		observeFn: func(context.Context, snowflake.GrantIdentifier) (*snowflake.GrantObservation, error) {
+			return &snowflake.GrantObservation{Exists: true}, nil
+		}, revokeFn: func(_ context.Context, opts snowflake.RevokeGrantOptions) error {
 			revokeCalled = true
 			assert.Equal(t, "USAGE", opts.Privilege)
 			assert.Equal(t, `ON DATABASE "MY_DB"`, opts.OnClause)
@@ -296,6 +299,7 @@ func TestReconcile_RevokeGrant(t *testing.T) {
 
 	r := newTestReconciler(mock, grant, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, grant, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("my-grant", "default"))
 	require.NoError(t, err)
 	assert.True(t, revokeCalled)
@@ -320,6 +324,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, grant, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, grant, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("my-grant", "default"))
 	require.NoError(t, err)
 	assert.False(t, revokeCalled, "orphan policy should skip Snowflake REVOKE")
@@ -902,8 +907,8 @@ func TestExtractDatabaseRefsFromDBRoleOn_Deduplicates(t *testing.T) {
 		},
 	}
 
-	refs := extractDatabaseRefsFromDBRoleOn(&on)
-	assert.Equal(t, []string{"same-db"}, refs)
+	refs := extractDatabaseRefs("ns", on.Schema, on.SchemaObject)
+	assert.Equal(t, []string{"ns/same-db"}, refs)
 }
 
 func TestExtractDatabaseRefsFromDBRoleOn_MultipleRefs(t *testing.T) {
@@ -916,10 +921,10 @@ func TestExtractDatabaseRefsFromDBRoleOn_MultipleRefs(t *testing.T) {
 		},
 	}
 
-	refs := extractDatabaseRefsFromDBRoleOn(&on)
+	refs := extractDatabaseRefs("ns", on.Schema, on.SchemaObject)
 	assert.Len(t, refs, 2)
-	assert.Contains(t, refs, "db-a")
-	assert.Contains(t, refs, "db-b")
+	assert.Contains(t, refs, "ns/db-a")
+	assert.Contains(t, refs, "ns/db-b")
 }
 
 func TestExtractDatabaseRefsFromDBRoleOn_NoRefs(t *testing.T) {
@@ -927,7 +932,7 @@ func TestExtractDatabaseRefsFromDBRoleOn_NoRefs(t *testing.T) {
 
 	db := "MY_DB"
 	on := snowplanev1alpha1.GrantPrivilegesToDatabaseRoleOn{Database: &db}
-	refs := extractDatabaseRefsFromDBRoleOn(&on)
+	refs := extractDatabaseRefs("ns", on.Schema, on.SchemaObject)
 	assert.Nil(t, refs)
 }
 
@@ -946,10 +951,10 @@ func TestExtractSchemaRefsFromDBRoleOn_MultipleRefs(t *testing.T) {
 		},
 	}
 
-	refs := extractSchemaRefsFromDBRoleOn(&on)
+	refs := extractSchemaRefs("ns", on.Schema, on.SchemaObject)
 	assert.Len(t, refs, 2)
-	assert.Contains(t, refs, "schema-1")
-	assert.Contains(t, refs, "schema-2")
+	assert.Contains(t, refs, "ns/schema-1")
+	assert.Contains(t, refs, "ns/schema-2")
 }
 
 func TestExtractSchemaRefsFromDBRoleOn_NoRefs(t *testing.T) {
@@ -957,7 +962,7 @@ func TestExtractSchemaRefsFromDBRoleOn_NoRefs(t *testing.T) {
 
 	db := "MY_DB"
 	on := snowplanev1alpha1.GrantPrivilegesToDatabaseRoleOn{Database: &db}
-	refs := extractSchemaRefsFromDBRoleOn(&on)
+	refs := extractSchemaRefs("ns", on.Schema, on.SchemaObject)
 	assert.Nil(t, refs)
 }
 
@@ -1105,7 +1110,7 @@ func buildIndexedClient(objs ...runtime.Object) client.Client {
 				return nil
 			}
 			if ref := g.Spec.AccountRoleRef; ref != nil {
-				return []string{ref.Name}
+				return refresolver.ReferenceKeys(g.Namespace, ref)
 			}
 			return nil
 		}).
@@ -1114,14 +1119,14 @@ func buildIndexedClient(objs ...runtime.Object) client.Client {
 			if !ok {
 				return nil
 			}
-			return extractDatabaseRefsFromOn(&g.Spec.On)
+			return extractDatabaseRefs(g.Namespace, g.Spec.On.Schema, g.Spec.On.SchemaObject)
 		}).
 		WithIndex(&snowplanev1alpha1.GrantPrivilegesToAccountRole{}, argIndexSchemaRef, func(o client.Object) []string {
 			g, ok := o.(*snowplanev1alpha1.GrantPrivilegesToAccountRole)
 			if !ok {
 				return nil
 			}
-			return extractSchemaRefsFromOn(&g.Spec.On)
+			return extractSchemaRefs(g.Namespace, g.Spec.On.Schema, g.Spec.On.SchemaObject)
 		})
 
 	for _, obj := range objs {
@@ -1323,8 +1328,8 @@ func TestExtractDatabaseRefsFromOn_Deduplicates(t *testing.T) {
 		},
 	}
 
-	refs := extractDatabaseRefsFromOn(&on)
-	assert.Equal(t, []string{"same-db"}, refs)
+	refs := extractDatabaseRefs("ns", on.Schema, on.SchemaObject)
+	assert.Equal(t, []string{"ns/same-db"}, refs)
 }
 
 func TestExtractSchemaRefsFromOn_MultipleRefs(t *testing.T) {
@@ -1342,10 +1347,10 @@ func TestExtractSchemaRefsFromOn_MultipleRefs(t *testing.T) {
 		},
 	}
 
-	refs := extractSchemaRefsFromOn(&on)
+	refs := extractSchemaRefs("ns", on.Schema, on.SchemaObject)
 	assert.Len(t, refs, 2)
-	assert.Contains(t, refs, "schema-1")
-	assert.Contains(t, refs, "schema-2")
+	assert.Contains(t, refs, "ns/schema-1")
+	assert.Contains(t, refs, "ns/schema-2")
 }
 
 func TestExtractDatabaseRefsFromOn_NoRefs(t *testing.T) {
@@ -1357,7 +1362,7 @@ func TestExtractDatabaseRefsFromOn_NoRefs(t *testing.T) {
 			ObjectName: "MY_DB",
 		},
 	}
-	refs := extractDatabaseRefsFromOn(&on)
+	refs := extractDatabaseRefs("ns", on.Schema, on.SchemaObject)
 	assert.Nil(t, refs)
 }
 
@@ -1521,7 +1526,9 @@ func TestGrantPrivilegesToDatabaseRole_Reconcile_Revoke(t *testing.T) {
 	revokeCalled := false
 
 	mock := &mockService{
-		revokeFn: func(_ context.Context, opts snowflake.RevokeGrantOptions) error {
+		observeFn: func(context.Context, snowflake.GrantIdentifier) (*snowflake.GrantObservation, error) {
+			return &snowflake.GrantObservation{Exists: true}, nil
+		}, revokeFn: func(_ context.Context, opts snowflake.RevokeGrantOptions) error {
 			revokeCalled = true
 			assert.Equal(t, "SELECT", opts.Privilege)
 			assert.Contains(t, opts.OnClause, "SCHEMA")
@@ -1532,6 +1539,7 @@ func TestGrantPrivilegesToDatabaseRole_Reconcile_Revoke(t *testing.T) {
 
 	r := newTestGrantPrivilegesToDatabaseRoleReconciler(mock, grant, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, grant, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("my-drg", "default"))
 	require.NoError(t, err)
 	assert.True(t, revokeCalled)
@@ -1555,6 +1563,7 @@ func TestGrantPrivilegesToDatabaseRole_Reconcile_ExistingInSync(t *testing.T) {
 
 	r := newTestGrantPrivilegesToDatabaseRoleReconciler(mock, grant, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, grant, r.Adapter)
 	result, reconcileErr := r.Reconcile(context.Background(), testutil.ReconcileReq("my-drg", "default"))
 	require.NoError(t, reconcileErr)
 	assert.NotEqual(t, time.Second, result.RequeueAfter)
@@ -1722,7 +1731,9 @@ func TestGrantPrivilegesToShare_Reconcile_Revoke(t *testing.T) {
 	revokeCalled := false
 
 	mock := &mockService{
-		revokeFn: func(_ context.Context, opts snowflake.RevokeGrantOptions) error {
+		observeFn: func(context.Context, snowflake.GrantIdentifier) (*snowflake.GrantObservation, error) {
+			return &snowflake.GrantObservation{Exists: true}, nil
+		}, revokeFn: func(_ context.Context, opts snowflake.RevokeGrantOptions) error {
 			revokeCalled = true
 			assert.Equal(t, "USAGE", opts.Privilege)
 			assert.Contains(t, opts.OnClause, "DATABASE")
@@ -1733,6 +1744,7 @@ func TestGrantPrivilegesToShare_Reconcile_Revoke(t *testing.T) {
 
 	r := newTestGrantPrivilegesToShareReconciler(mock, grant, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, grant, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("my-sg", "default"))
 	require.NoError(t, err)
 	assert.True(t, revokeCalled)
@@ -1756,6 +1768,7 @@ func TestGrantPrivilegesToShare_Reconcile_ExistingInSync(t *testing.T) {
 
 	r := newTestGrantPrivilegesToShareReconciler(mock, grant, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, grant, r.Adapter)
 	result, reconcileErr := r.Reconcile(context.Background(), testutil.ReconcileReq("my-sg", "default"))
 	require.NoError(t, reconcileErr)
 	assert.NotEqual(t, time.Second, result.RequeueAfter)

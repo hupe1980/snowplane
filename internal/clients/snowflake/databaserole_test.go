@@ -21,7 +21,7 @@ func TestBuildCreateDatabaseRoleSQL(t *testing.T) {
 		}
 		got, err := buildCreateDatabaseRoleSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE DATABASE ROLE IF NOT EXISTS "MY_DB"."DATA_ENGINEER"`, got)
+		assert.Equal(t, `CREATE DATABASE ROLE "MY_DB"."DATA_ENGINEER"`, got)
 	})
 
 	t.Run("WithComment", func(t *testing.T) {
@@ -33,7 +33,7 @@ func TestBuildCreateDatabaseRoleSQL(t *testing.T) {
 		}
 		got, err := buildCreateDatabaseRoleSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE DATABASE ROLE IF NOT EXISTS "MY_DB"."DATA_ENGINEER" COMMENT = 'Engineering team role'`, got)
+		assert.Equal(t, `CREATE DATABASE ROLE "MY_DB"."DATA_ENGINEER" COMMENT = 'Engineering team role'`, got)
 	})
 
 	t.Run("CommentWithQuotes", func(t *testing.T) {
@@ -45,7 +45,7 @@ func TestBuildCreateDatabaseRoleSQL(t *testing.T) {
 		}
 		got, err := buildCreateDatabaseRoleSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE DATABASE ROLE IF NOT EXISTS "MY_DB"."BOBS_ROLE" COMMENT = 'Bob''s role'`, got)
+		assert.Equal(t, `CREATE DATABASE ROLE "MY_DB"."BOBS_ROLE" COMMENT = 'Bob''s role'`, got)
 	})
 }
 
@@ -118,7 +118,7 @@ func TestBuildShowDatabaseRoleByIDSQL(t *testing.T) {
 
 	name := NewDatabaseObjectIdentifier("MY_DB", "DATA_ENGINEER")
 	got := buildShowDatabaseRoleByIDSQL(name)
-	assert.Equal(t, `SHOW DATABASE ROLES LIKE 'DATA\_ENGINEER' IN DATABASE "MY_DB"`, got)
+	assert.Equal(t, `SHOW DATABASE ROLES IN DATABASE "MY_DB"`, got)
 }
 
 func TestCreateDatabaseRoleOptions_Validate(t *testing.T) {

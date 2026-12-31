@@ -18,9 +18,8 @@ import (
 func TestPipe_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"pipe-db", "PIPE_DB", "pipe-schema", "PIPE_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -51,7 +50,7 @@ func TestPipe_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.Pipe{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.Pipe{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -74,9 +73,8 @@ func TestPipe_CreateLifecycle(t *testing.T) {
 func TestPipe_DeleteWithOrphanPolicy(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"pipe-orphan-db", "PIPE_ORPHAN_DB", "pipe-orphan-schema", "PIPE_ORPHAN_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -121,7 +119,7 @@ func TestPipe_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.Pipe{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.Pipe{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

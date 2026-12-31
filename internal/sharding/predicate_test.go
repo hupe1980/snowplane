@@ -1,12 +1,18 @@
 package sharding
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 func newObj(namespace, name string) *unstructured.Unstructured {
@@ -198,5 +204,51 @@ func TestOptions_Validate(t *testing.T) {
 				assert.NoError(t, err)
 			}
 		})
+	}
+}
+
+func TestRequestRoutingUsesChildShard(t *testing.T) {
+	t.Parallel()
+	parent := newObj("team", "database")
+	child := newObj("team", "schema")
+	const count = 7
+	require.NotEqual(t, objectShard(parent, count), objectShard(child, count))
+
+	var owners []int
+	for shard := range count {
+		p := NewPredicate(Options{ShardID: shard, ShardCount: count})
+		primary := Primary(predicate.GenerationChangedPredicate{}, p)
+		accepted := primary.Create(event.CreateEvent{Object: child})
+		assert.Equal(t, shard == objectShard(child, count), accepted)
+		assert.False(t, primary.Update(event.UpdateEvent{ObjectOld: child, ObjectNew: child}))
+
+		// A secondary event is mapped to this child on *each* shard.
+		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(child)}
+		r := ForRequests(p, reconcile.Func(func(_ context.Context, got reconcile.Request) (reconcile.Result, error) {
+			owners = append(owners, shard)
+			assert.Equal(t, req, got)
+			return reconcile.Result{RequeueAfter: time.Second}, nil
+		}))
+		res, err := r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		assert.Equal(t, accepted, res.RequeueAfter > 0)
+	}
+	assert.Equal(t, []int{objectShard(child, count)}, owners)
+}
+
+func TestRequestRoutingUnsharded(t *testing.T) {
+	t.Parallel()
+	desired := predicate.GenerationChangedPredicate{}
+	assert.Equal(t, desired, Primary(desired, nil))
+	assert.True(t, OwnsRequest(nil, reconcile.Request{}))
+	assert.True(t, OwnsRequest(NewPredicate(Options{ShardCount: 1}), reconcile.Request{}))
+}
+
+func BenchmarkOwnsRequest(b *testing.B) {
+	p := NewPredicate(Options{ShardID: 1, ShardCount: 5})
+	req := reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "tenant-namespace", Name: "analytics-staging-schema"}}
+	b.ReportAllocs()
+	for b.Loop() {
+		OwnsRequest(p, req)
 	}
 }

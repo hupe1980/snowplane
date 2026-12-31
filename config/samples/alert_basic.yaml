@@ -15,7 +15,7 @@ spec:
   warehouseRef:
     name: my-warehouse
   schedule: "5 MINUTE"
-  condition: "SELECT COUNT(*) FROM my_table WHERE status = 'ERROR' AND created_at > DATEADD('hour', -1, CURRENT_TIMESTAMP())"
+  condition: "SELECT 1 FROM my_table WHERE status = 'ERROR' AND created_at > DATEADD('hour', -1, CURRENT_TIMESTAMP())"
   action: "CALL alert_handler()"
   providerRef:
     name: default

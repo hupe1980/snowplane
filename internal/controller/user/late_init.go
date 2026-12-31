@@ -7,7 +7,6 @@ import (
 )
 
 // lateInitialize fills nil spec fields from the observed Snowflake state.
-// Only called during adoption (adoptionPolicy=adopt, first reconcile).
 // SecretKeyReference fields (Password, RSAPublicKey, RSAPublicKey2) are
 // deliberately excluded — they reference K8s Secrets, not Snowflake values.
 func lateInitialize(obj *snowplanev1alpha1.User, obs *reconciler.Observation[*snowflake.UserObservation]) bool {

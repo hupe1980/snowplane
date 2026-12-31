@@ -19,17 +19,20 @@
 #     providerRef:
 #       name: default
 #     grants:
-#       - privilege: USAGE
-#         on:
+#       - id: database
+#         privilege: USAGE
+#         "on":
 #           accountObject:
 #             objectType: DATABASE
 #             objectName: ANALYTICS
-#       - privilege: USAGE
-#         on:
+#       - id: schema
+#         privilege: USAGE
+#         "on":
 #           schema:
 #             schemaName: '"ANALYTICS"."PUBLIC"'
-#       - privilege: SELECT
-#         on:
+#       - id: tables
+#         privilege: SELECT
+#         "on":
 #           schemaObject:
 #             future:
 #               objectTypePlural: TABLES
@@ -44,21 +47,27 @@ spec:
   schema:
     apiVersion: v1alpha1
     kind: SnowflakeRBAC
+    types:
+      Grant:
+        id: string | required=true
+        privilege: string | required=true
+        "on": object
     spec:
       # Snowflake role name.
       roleName: string
       # Optional description for the role.
       comment: string | default=""
-      # List of privilege grants. Each entry creates an GrantPrivilegesToAccountRole.
-      # Format: [{privilege: "USAGE", on: {accountObject: {objectType: "DATABASE", objectName: "MY_DB"}}}]
-      grants: "[]object"
+      # List of privilege grants. Give each entry a stable, DNS-safe id.
+      # Format: [{id: "database", privilege: "USAGE", on: {accountObject: {objectType: "DATABASE", objectName: "MY_DB"}}}]
+      grants: "[]Grant"
       # Optional: assign this role to a parent role (e.g. SYSADMIN).
       # Leave empty to skip role assignment.
       assignToRole: string | default=""
       # ProviderConfig to use for Snowflake connectivity ({name: <cr-name>}).
-      providerRef: object
+      providerRef:
+        name: string | required=true
     status:
-      roleReady: ${role.status.conditions[?(@.type=="Ready")].status}
+      roleReady: ${role.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
 
   resources:
     # ── 1. Account Role ──────────────────────────────────────────────────
@@ -86,13 +95,13 @@ spec:
         apiVersion: snowplane.hupe1980.github.io/v1alpha1
         kind: GrantPrivilegesToAccountRole
         metadata:
-          name: ${schema.metadata.name + '-grant-' + string(i)}
+          name: ${schema.metadata.name + '-grant-' + grant.id}
         spec:
           providerRef: ${schema.spec.providerRef}
           privilege: ${grant.privilege}
           accountRoleRef:
             name: ${role.metadata.name}
-          on: ${grant.on}
+          "on": ${grant.on}
 
     # ── 3. Role Assignment (conditional) ─────────────────────────────────
     - id: assignment

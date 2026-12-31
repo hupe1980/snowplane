@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -24,14 +25,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/controller/reconciler"
+	"github.com/hupe1980/snowplane/internal/controller/refresolver"
 	"github.com/hupe1980/snowplane/internal/metrics"
+	"github.com/hupe1980/snowplane/internal/sharding"
 	"github.com/hupe1980/snowplane/internal/utils/conditions"
 	"github.com/hupe1980/snowplane/internal/utils/finalizers"
 )
@@ -45,13 +47,14 @@ const (
 
 // Reconciler reconciles FieldExport resources.
 type Reconciler struct {
-	client   client.Client
-	recorder record.EventRecorder
+	client        client.Client
+	cleanupReader client.Reader
+	recorder      record.EventRecorder
 }
 
 // NewReconciler creates a new FieldExport reconciler.
 func NewReconciler(c client.Client, recorder record.EventRecorder) *Reconciler {
-	return &Reconciler{client: c, recorder: recorder}
+	return &Reconciler{client: c, cleanupReader: c, recorder: recorder}
 }
 
 // Reconcile reads the source resource status, extracts the field at the
@@ -86,11 +89,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		patchBase := fe.DeepCopy()
 		finalizers.Add(&fe, finalizerName)
 
-		if err := r.client.Patch(ctx, &fe, client.MergeFrom(patchBase)); err != nil {
+		if err := r.client.Patch(ctx, &fe, client.MergeFromWithOptions(patchBase, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, err
 		}
 
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		// The primary watch resumes work once it sees this finalizer.
+		return ctrl.Result{}, nil
 	}
 
 	// Sensitive field guard: reject sensitive-path → ConfigMap exports.
@@ -170,22 +174,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	valueStr := formatValue(value)
 
 	// Step 4: Write to target (same namespace as FieldExport).
-	if err := r.writeToTarget(ctx, fe.Spec.To, fe.Namespace, valueStr); err != nil {
+	if err := r.syncTarget(ctx, &fe, &valueStr); err != nil {
 		conditions.SetNotReady(&fe, snowplanev1alpha1.ReasonReconcileError,
-			fmt.Sprintf("writing to target %s/%s: %v", fe.Spec.To.Kind, fe.Spec.To.Name, err))
+			fmt.Sprintf("writing to %s/%s failed, check target ownership and permissions", fe.Spec.To.Kind, fe.Spec.To.Name))
 		r.bestEffortPatchStatus(ctx, &fe)
 		r.recorder.Event(&fe, corev1.EventTypeWarning, snowplanev1alpha1.ReasonReconcileError,
-			fmt.Sprintf("failed to write to %s/%s: %v", fe.Spec.To.Kind, fe.Spec.To.Name, err))
+			fmt.Sprintf("failed to write to %s/%s, check target ownership and permissions", fe.Spec.To.Kind, fe.Spec.To.Name))
 
 		return ctrl.Result{}, err
 	}
 
-	// Step 5: Update status.
-	hash := sha256.Sum256([]byte(valueStr))
-	newHash := hex.EncodeToString(hash[:])
+	// Step 5: Update status only if the exported value or conditions changed.
+	previousStatus := fe.Status.DeepCopy()
+	// Even a fingerprint can identify a low-entropy Secret value. For
+	// Secrets report readiness without disclosing value changes.
+	newHash := ""
+	if fe.Spec.To.Kind == snowplanev1alpha1.FieldExportTargetConfigMap {
+		hash := sha256.Sum256([]byte(valueStr))
+		newHash = hex.EncodeToString(hash[:])
+	}
 
-	// Emit event only when the exported value actually changed.
-	if fe.Status.LastExportedValueHash != newHash {
+	if !conditions.IsTrue(&fe, snowplanev1alpha1.TypeReady) || fe.Status.LastExportedValueHash != newHash {
 		r.recorder.Event(&fe, corev1.EventTypeNormal, snowplanev1alpha1.ReasonReconcileSuccess,
 			fmt.Sprintf("exported %s/%s path=%q to %s/%s key=%q",
 				fe.Spec.From.Resource.Kind, fe.Spec.From.Resource.Name,
@@ -196,8 +205,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	conditions.SetReady(&fe, fmt.Sprintf("exported to %s/%s key=%q", fe.Spec.To.Kind, fe.Spec.To.Name, fe.Spec.To.Key))
 	conditions.SetSynced(&fe, "Export completed successfully")
 
-	if err := r.patchStatus(ctx, &fe); err != nil {
-		return ctrl.Result{}, err
+	if !reflect.DeepEqual(*previousStatus, fe.Status) {
+		if err := r.patchStatus(ctx, &fe); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	logger.V(1).Info("field exported successfully",
@@ -212,19 +223,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 // and removes the finalizer.
 func (r *Reconciler) reconcileDelete(ctx context.Context, fe *snowplanev1alpha1.FieldExport) (ctrl.Result, error) {
 	if finalizers.Has(fe, finalizerName) {
-		if err := r.removeFromTarget(ctx, fe.Spec.To, fe.Namespace); err != nil {
-			// Log but don't block deletion — target may already be gone.
-			log.FromContext(ctx).V(1).Info("failed to clean up target, proceeding with finalizer removal",
-				"error", err, "target", fmt.Sprintf("%s/%s", fe.Spec.To.Kind, fe.Spec.To.Name))
+		if !snowplanev1alpha1.IsAbandonOnDelete(fe.Annotations) {
+			if err := r.syncTarget(ctx, fe, nil); err != nil {
+				msg := fmt.Sprintf("cannot clean up %s/%s key %q, retrying", fe.Spec.To.Kind, fe.Spec.To.Name, fe.Spec.To.Key)
+				conditions.SetNotSynced(fe, snowplanev1alpha1.ReasonReconcileError, msg)
+				r.bestEffortPatchStatus(ctx, fe)
+				r.recorder.Event(fe, corev1.EventTypeWarning, snowplanev1alpha1.ReasonReconcileError, msg)
+				return ctrl.Result{}, err
+			}
 		}
-
-		r.recorder.Event(fe, corev1.EventTypeNormal, snowplanev1alpha1.ReasonFinalizerRemoved,
-			fmt.Sprintf("cleaned up exported key %q from %s/%s", fe.Spec.To.Key, fe.Spec.To.Kind, fe.Spec.To.Name))
 
 		patchBase := fe.DeepCopy()
 		finalizers.Remove(fe, finalizerName)
 
-		if err := r.client.Patch(ctx, fe, client.MergeFrom(patchBase)); err != nil {
+		if err := r.client.Patch(ctx, fe, client.MergeFromWithOptions(patchBase, client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -236,7 +248,7 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, fe *snowplanev1alpha1.
 // DesiredStateChanged prevents status-only updates from triggering
 // reconciliation, avoiding self-triggering loops when patchStatus updates
 // .status.lastExportedValueHash. It also triggers on Snowplane annotation
-// changes (e.g., force-new, drift-policy) without waiting for periodic resync.
+// changes (e.g., abandon-on-delete) without waiting for periodic resync.
 //
 // Source resource watches: when a source Snowplane managed resource
 // transitions to Ready or its status changes, FieldExports referencing it
@@ -245,8 +257,9 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, fe *snowplanev1alpha1.
 // Target watches: when a target ConfigMap/Secret managed by
 // snowplane-fieldexport is deleted or modified, FieldExports targeting it
 // are immediately re-reconciled to restore the exported value.
-func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent int, shardPredicate predicate.Predicate) error {
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent int, shardPredicate predicate.Predicate, watchSecrets bool) error {
 	ctx := context.Background()
+	r.cleanupReader = mgr.GetAPIReader()
 
 	// Index FieldExports by source resource for efficient lookup on source changes.
 	if err := mgr.GetFieldIndexer().IndexField(ctx, &snowplanev1alpha1.FieldExport{},
@@ -264,21 +277,18 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent int, shard
 
 	bldr := ctrl.NewControllerManagedBy(mgr).
 		For(&snowplanev1alpha1.FieldExport{},
-			builder.WithPredicates(reconciler.DesiredStateChanged())).
+			builder.WithPredicates(sharding.Primary(reconciler.DesiredStateChanged(finalizerName), shardPredicate))).
 		// Watch target ConfigMaps managed by snowplane-fieldexport.
 		Watches(&corev1.ConfigMap{},
-			handler.EnqueueRequestsFromMapFunc(r.mapTargetToFieldExports),
-			builder.WithPredicates(managedByFieldExportPredicate())).
-		// Watch target Secrets managed by snowplane-fieldexport.
-		Watches(&corev1.Secret{},
-			handler.EnqueueRequestsFromMapFunc(r.mapTargetToFieldExports),
+			refresolver.EnqueueByKey(r.mapTargetToFieldExports),
 			builder.WithPredicates(managedByFieldExportPredicate())).
 		Named("fieldexport").
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrent})
 
-	// Apply sharding predicate when running in multi-shard mode.
-	if shardPredicate != nil {
-		bldr = bldr.WithEventFilter(shardPredicate)
+	if watchSecrets {
+		bldr.Watches(&corev1.Secret{},
+			refresolver.EnqueueByKey(r.mapTargetToFieldExports),
+			builder.WithPredicates(managedByFieldExportPredicate()))
 	}
 
 	// Watch all Snowplane managed resource types as potential sources.
@@ -287,10 +297,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent int, shard
 	// latency from 2 minutes to near-instant.
 	for _, src := range sourceResourceTypes() {
 		bldr.Watches(src,
-			handler.EnqueueRequestsFromMapFunc(r.mapSourceToFieldExports))
+			refresolver.EnqueueByKey(r.mapSourceToFieldExports))
 	}
 
-	return bldr.Complete(r)
+	return bldr.Complete(sharding.ForRequests(shardPredicate, r))
 }
 
 // fetchSourceResource loads the source Snowplane managed resource as unstructured.
@@ -311,8 +321,11 @@ func (r *Reconciler) fetchSourceResource(ctx context.Context, kind, name, namesp
 	return u, nil
 }
 
-// isSourceReady checks if the source resource has Ready=True.
+// isSourceReady only exports current status from live source resources.
 func isSourceReady(u *unstructured.Unstructured) bool {
+	if !u.GetDeletionTimestamp().IsZero() {
+		return false
+	}
 	conditionsRaw, found, err := unstructured.NestedSlice(u.Object, "status", "conditions")
 	if err != nil || !found {
 		return false
@@ -326,7 +339,8 @@ func isSourceReady(u *unstructured.Unstructured) bool {
 
 		if condType, _ := cond["type"].(string); condType == "Ready" {
 			status, _ := cond["status"].(string)
-			return status == string(metav1.ConditionTrue)
+			observed, _ := cond["observedGeneration"].(int64)
+			return status == string(metav1.ConditionTrue) && observed == u.GetGeneration()
 		}
 	}
 
@@ -349,18 +363,15 @@ func ExtractFieldValue(obj map[string]interface{}, path string) (interface{}, bo
 	// Defense-in-depth: reject paths that don't start with "status."
 	// CRD validation enforces this, but if bypassed (e.g. --validate=false),
 	// this prevents reading arbitrary fields like .metadata.annotations.
-	if !strings.HasPrefix(p, "status.") && p != "status" {
-		return nil, false, fmt.Errorf("path must start with .status (got %q)", path)
+	if !strings.HasPrefix(p, "status.") || strings.HasSuffix(p, ".") || strings.Contains(p, "..") {
+		return nil, false, fmt.Errorf("expected a dot-separated field below .status")
 	}
 
-	parts := strings.Split(p, ".")
-	if len(parts) == 0 {
-		return nil, false, fmt.Errorf("empty path after split")
-	}
-
-	val, found, err := unstructured.NestedFieldNoCopy(obj, parts...)
+	val, found, err := unstructured.NestedFieldNoCopy(obj, strings.Split(p, ".")...)
 	if err != nil {
-		return nil, false, err
+		// NestedFieldNoCopy includes the encountered value in its error.
+		// Conditions and events must never contain exported values.
+		return nil, false, fmt.Errorf("path traverses a non-object field")
 	}
 
 	return val, found, nil
@@ -385,170 +396,6 @@ func formatValue(v interface{}) string {
 	default:
 		return fmt.Sprintf("%v", v)
 	}
-}
-
-// writeToTarget writes the value to the target ConfigMap or Secret.
-// Creates the target if it doesn't exist.
-func (r *Reconciler) writeToTarget(ctx context.Context, target snowplanev1alpha1.FieldExportTarget, namespace, value string) error {
-	switch target.Kind {
-	case snowplanev1alpha1.FieldExportTargetConfigMap:
-		return r.writeToConfigMap(ctx, target.Name, namespace, target.Key, value)
-	case snowplanev1alpha1.FieldExportTargetSecret:
-		return r.writeToSecret(ctx, target.Name, namespace, target.Key, value)
-	default:
-		return fmt.Errorf("unsupported target kind: %q", target.Kind)
-	}
-}
-
-func (r *Reconciler) writeToConfigMap(ctx context.Context, name, namespace, key, value string) error {
-	var cm corev1.ConfigMap
-	nn := types.NamespacedName{Name: name, Namespace: namespace}
-
-	err := r.client.Get(ctx, nn, &cm)
-	if apierrors.IsNotFound(err) {
-		cm = corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: namespace,
-				Labels: map[string]string{
-					"app.kubernetes.io/managed-by": "snowplane-fieldexport",
-				},
-			},
-			Data: map[string]string{key: value},
-		}
-
-		if err := r.client.Create(ctx, &cm); err != nil {
-			return fmt.Errorf("creating ConfigMap %s/%s: %w", namespace, name, err)
-		}
-
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("getting ConfigMap %s/%s: %w", namespace, name, err)
-	}
-
-	if cm.Data == nil {
-		cm.Data = make(map[string]string)
-	}
-
-	if cm.Data[key] == value {
-		return nil // No change needed.
-	}
-
-	patchBase := cm.DeepCopy()
-	cm.Data[key] = value
-
-	if err := r.client.Patch(ctx, &cm, client.MergeFrom(patchBase)); err != nil {
-		return fmt.Errorf("patching ConfigMap %s/%s: %w", namespace, name, err)
-	}
-
-	return nil
-}
-
-func (r *Reconciler) writeToSecret(ctx context.Context, name, namespace, key, value string) error {
-	var secret corev1.Secret
-	nn := types.NamespacedName{Name: name, Namespace: namespace}
-
-	err := r.client.Get(ctx, nn, &secret)
-	if apierrors.IsNotFound(err) {
-		secret = corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: namespace,
-				Labels: map[string]string{
-					"app.kubernetes.io/managed-by": "snowplane-fieldexport",
-				},
-			},
-			Data: map[string][]byte{key: []byte(value)},
-		}
-
-		if err := r.client.Create(ctx, &secret); err != nil {
-			return fmt.Errorf("creating Secret %s/%s: %w", namespace, name, err)
-		}
-
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("getting Secret %s/%s: %w", namespace, name, err)
-	}
-
-	if secret.Data == nil {
-		secret.Data = make(map[string][]byte)
-	}
-
-	if string(secret.Data[key]) == value {
-		return nil // No change needed.
-	}
-
-	patchBase := secret.DeepCopy()
-	secret.Data[key] = []byte(value)
-
-	if err := r.client.Patch(ctx, &secret, client.MergeFrom(patchBase)); err != nil {
-		return fmt.Errorf("patching Secret %s/%s: %w", namespace, name, err)
-	}
-
-	return nil
-}
-
-// removeFromTarget removes the exported key from the target ConfigMap or Secret.
-// This is called during deletion to clean up after the FieldExport.
-func (r *Reconciler) removeFromTarget(ctx context.Context, target snowplanev1alpha1.FieldExportTarget, namespace string) error {
-	switch target.Kind {
-	case snowplanev1alpha1.FieldExportTargetConfigMap:
-		return r.removeFromConfigMap(ctx, target.Name, namespace, target.Key)
-	case snowplanev1alpha1.FieldExportTargetSecret:
-		return r.removeFromSecret(ctx, target.Name, namespace, target.Key)
-	default:
-		return nil
-	}
-}
-
-func (r *Reconciler) removeFromConfigMap(ctx context.Context, name, namespace, key string) error {
-	var cm corev1.ConfigMap
-	nn := types.NamespacedName{Name: name, Namespace: namespace}
-
-	if err := r.client.Get(ctx, nn, &cm); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-
-	if _, exists := cm.Data[key]; !exists {
-		return nil
-	}
-
-	patchBase := cm.DeepCopy()
-	delete(cm.Data, key)
-
-	// If we created and now emptied the ConfigMap, delete it entirely.
-	if len(cm.Data) == 0 && cm.Labels["app.kubernetes.io/managed-by"] == "snowplane-fieldexport" {
-		return r.client.Delete(ctx, &cm)
-	}
-
-	return r.client.Patch(ctx, &cm, client.MergeFrom(patchBase))
-}
-
-func (r *Reconciler) removeFromSecret(ctx context.Context, name, namespace, key string) error {
-	var secret corev1.Secret
-	nn := types.NamespacedName{Name: name, Namespace: namespace}
-
-	if err := r.client.Get(ctx, nn, &secret); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-
-	if _, exists := secret.Data[key]; !exists {
-		return nil
-	}
-
-	patchBase := secret.DeepCopy()
-	delete(secret.Data, key)
-
-	// If we created and now emptied the Secret, delete it entirely.
-	if len(secret.Data) == 0 && secret.Labels["app.kubernetes.io/managed-by"] == "snowplane-fieldexport" {
-		return r.client.Delete(ctx, &secret)
-	}
-
-	return r.client.Patch(ctx, &secret, client.MergeFrom(patchBase))
 }
 
 // patchStatus uses Server-Side Apply (SSA) to update the status subresource.
@@ -706,6 +553,7 @@ func sourceResourceTypes() []client.Object {
 		&snowplanev1alpha1.Service{},
 		&snowplanev1alpha1.Share{},
 		&snowplanev1alpha1.GitRepository{},
+		&snowplanev1alpha1.DBTProject{},
 		&snowplanev1alpha1.Streamlit{},
 		&snowplanev1alpha1.OAuthIntegrationForCustomClients{},
 		&snowplanev1alpha1.OAuthIntegrationForPartnerApplications{},
@@ -718,110 +566,38 @@ func sourceResourceTypes() []client.Object {
 // FieldExports that reference it. This enables near-instant propagation of
 // source status changes (e.g. becoming Ready) to FieldExports.
 func (r *Reconciler) mapSourceToFieldExports(ctx context.Context, obj client.Object) []reconcile.Request {
-	kind := obj.GetObjectKind().GroupVersionKind().Kind
-
-	// If the kind is empty (typed objects in informer cache), resolve from scheme.
-	if kind == "" {
-		gvks, _, err := r.client.Scheme().ObjectKinds(obj)
-		if err != nil {
-			log.FromContext(ctx).Error(err, "resolving ObjectKinds for source watch",
-				"object", client.ObjectKeyFromObject(obj))
-			return nil
-		}
-
-		if len(gvks) > 0 {
-			kind = gvks[0].Kind
-		}
-	}
-
-	if kind == "" {
-		return nil
-	}
-
-	indexKey := kind + "/" + obj.GetName()
-
-	var feList snowplanev1alpha1.FieldExportList
-	if err := r.client.List(ctx, &feList,
-		client.MatchingFields{indexSourceRef: indexKey},
-	); err != nil {
-		log.FromContext(ctx).Error(err, "listing FieldExports for source watch",
-			"kind", kind, "name", obj.GetName())
-		return nil
-	}
-
-	requests := make([]reconcile.Request, 0, len(feList.Items))
-
-	for i := range feList.Items {
-		fe := &feList.Items[i]
-
-		// Source must be in the same namespace as the FieldExport.
-		if fe.Namespace != obj.GetNamespace() {
-			continue
-		}
-
-		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{
-				Name:      fe.Name,
-				Namespace: fe.Namespace,
-			},
-		})
-	}
-
-	return requests
+	return r.mapFieldExports(ctx, obj, indexSourceRef)
 }
 
-// mapTargetToFieldExports maps a changed ConfigMap or Secret to all
-// FieldExports that target it. This enables immediate re-reconciliation
-// when a target is accidentally deleted or modified.
+// mapTargetToFieldExports restores exports when their target changes.
 func (r *Reconciler) mapTargetToFieldExports(ctx context.Context, obj client.Object) []reconcile.Request {
+	return r.mapFieldExports(ctx, obj, indexTargetRef)
+}
+
+func (r *Reconciler) mapFieldExports(ctx context.Context, obj client.Object, index string) []reconcile.Request {
 	kind := obj.GetObjectKind().GroupVersionKind().Kind
 	if kind == "" {
 		gvks, _, err := r.client.Scheme().ObjectKinds(obj)
-		if err != nil {
-			log.FromContext(ctx).Error(err, "resolving ObjectKinds for target watch",
-				"object", client.ObjectKeyFromObject(obj))
+		if err != nil || len(gvks) == 0 {
+			log.FromContext(ctx).Error(err, "resolving FieldExport watch kind", "object", client.ObjectKeyFromObject(obj))
 			return nil
 		}
-
-		if len(gvks) > 0 {
-			kind = gvks[0].Kind
-		}
+		kind = gvks[0].Kind
 	}
 
-	if kind == "" {
-		return nil
-	}
-
-	indexKey := kind + "/" + obj.GetName()
-
-	var feList snowplanev1alpha1.FieldExportList
-	if err := r.client.List(ctx, &feList,
+	var exports snowplanev1alpha1.FieldExportList
+	if err := r.client.List(ctx, &exports,
 		client.InNamespace(obj.GetNamespace()),
-		client.MatchingFields{indexTargetRef: indexKey},
+		client.MatchingFields{index: kind + "/" + obj.GetName()},
 	); err != nil {
-		log.FromContext(ctx).Error(err, "listing FieldExports for target watch",
-			"kind", kind, "name", obj.GetName())
+		log.FromContext(ctx).Error(err, "listing FieldExports", "index", index, "object", client.ObjectKeyFromObject(obj))
 		return nil
 	}
 
-	requests := make([]reconcile.Request, 0, len(feList.Items))
-
-	for i := range feList.Items {
-		fe := &feList.Items[i]
-
-		// Target must be in the same namespace as the FieldExport.
-		if fe.Namespace != obj.GetNamespace() {
-			continue
-		}
-
-		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{
-				Name:      fe.Name,
-				Namespace: fe.Namespace,
-			},
-		})
+	requests := make([]reconcile.Request, 0, len(exports.Items))
+	for i := range exports.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&exports.Items[i])})
 	}
-
 	return requests
 }
 

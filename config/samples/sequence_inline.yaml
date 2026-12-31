@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: Sequence
 metadata:
   name: my-sequence-inline
+  namespace: snowplane-system
 spec:
   name: ORDER_SEQ
   providerRef:

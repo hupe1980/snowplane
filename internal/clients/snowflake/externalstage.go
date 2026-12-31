@@ -283,7 +283,7 @@ func (s *ExternalStageClient) ShowByID(ctx context.Context, name SchemaObjectIde
 	}
 	defer closeRows(rows)
 
-	return scanExternalStageShowOutput(rows, name.Name())
+	return scanExternalStageShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into an ExternalStageObservation.
@@ -304,8 +304,8 @@ func (s *ExternalStageClient) Observe(ctx context.Context, name SchemaObjectIden
 }
 
 // scanExternalStageShowOutput scans SHOW STAGES results for a matching row.
-func scanExternalStageShowOutput(rows *sql.Rows, name string) (*v1alpha1.ExternalStageShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ExternalStageShowOutput, error) {
+func scanExternalStageShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.ExternalStageShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ExternalStageShowOutput, error) {
 		return &v1alpha1.ExternalStageShowOutput{
 			CreatedOn:          m["created_on"],
 			Name:               m["name"],

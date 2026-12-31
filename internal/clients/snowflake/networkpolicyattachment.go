@@ -129,10 +129,6 @@ func buildShowNetworkPolicyParameterSQL(id NetworkPolicyAttachmentIdentifier) st
 func (c *NetworkPolicyAttachmentClient) Observe(ctx context.Context, id NetworkPolicyAttachmentIdentifier) (*NetworkPolicyAttachmentObservation, error) {
 	rows, err := c.client.Query(ctx, buildShowNetworkPolicyParameterSQL(id))
 	if err != nil {
-		if IsObjectNotExistOrNotAuthorized(err) {
-			return &NetworkPolicyAttachmentObservation{Exists: false}, nil
-		}
-
 		return nil, fmt.Errorf("observing network policy attachment %s: %w", id, err)
 	}
 	defer closeRows(rows)

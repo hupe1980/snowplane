@@ -13,6 +13,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.useRole) == has(self.useRole) && (!has(self.useRole) || self.useRole == oldSelf.useRole)",message="spec.useRole is immutable (delete and recreate the resource to change)"
 // +kubebuilder:validation:XValidation:rule="(has(self.databaseRef) && !has(self.databaseName)) || (!has(self.databaseRef) && has(self.databaseName))",message="exactly one of spec.databaseRef or spec.databaseName must be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.databaseName) || !self.databaseName.contains('.')",message="spec.databaseName must be a simple identifier, not a fully-qualified name"
+// +kubebuilder:validation:XValidation:rule="!has(self.deletionPolicy) || self.deletionPolicy == 'Orphan'",message="Only Orphan is supported because dropping this parent can remove retained objects"
 type SchemaSpec struct {
 	CommonSpec `json:",inline"`
 
@@ -90,7 +91,7 @@ type SchemaShowOutput struct {
 	// DatabaseName is the parent database name.
 	DatabaseName string `json:"databaseName,omitempty"`
 
-	// Kind is the schema kind (STANDARD or TRANSIENT).
+	// Kind reports the object category. Transient status comes from options.
 	Kind string `json:"kind,omitempty"`
 
 	// Comment is the schema description.

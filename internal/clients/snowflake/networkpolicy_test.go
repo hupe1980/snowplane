@@ -61,7 +61,7 @@ func TestBuildCreateNetworkPolicySQL(t *testing.T) {
 		}
 		got, err := buildCreateNetworkPolicySQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE NETWORK POLICY IF NOT EXISTS "MY_POLICY"`, got)
+		assert.Equal(t, `CREATE NETWORK POLICY "MY_POLICY"`, got)
 	})
 
 	t.Run("WithAllowedIPs", func(t *testing.T) {

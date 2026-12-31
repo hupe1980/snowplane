@@ -1,0 +1,27 @@
+# Grant each of these Roles separately. Never bind a tenant to the reviewer roles.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: orders-schema-author, namespace: orders}
+rules:
+  - apiGroups: ["snowplane.hupe1980.github.io"]
+    resources: ["schemas"]
+    resourceNames: ["orders"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: orders-review, namespace: orders}
+rules:
+  - apiGroups: ["snowplane.hupe1980.github.io"]
+    resources: ["schemas"]
+    resourceNames: ["orders"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: orders-provider-review, namespace: platform}
+rules:
+  - apiGroups: ["snowplane.hupe1980.github.io"]
+    resources: ["providerconfigs"]
+    resourceNames: ["orders"]
+    verbs: ["get"]

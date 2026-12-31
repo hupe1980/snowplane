@@ -301,7 +301,8 @@ func TestReconcile_CreateFails(t *testing.T) {
 
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "permission denied")
+	assert.NotContains(t, err.Error(), "permission denied")
+	require.ErrorContains(t, err, "Snowflake operation failed")
 
 	got := &snowplanev1alpha1.Warehouse{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mywh", Namespace: "default"}, got))
@@ -355,6 +356,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -386,12 +388,14 @@ func TestReconcile_UpdateWithChanges(t *testing.T) {
 		},
 		alterFn: func(_ context.Context, opts snowflake.AlterWarehouseOptions) error {
 			capturedAlterOpts = opts
+			obs.ShowOutput.Comment = *wh.Spec.Comment
 			return nil
 		},
 	}
 
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -429,6 +433,7 @@ func TestReconcile_DriftCorrection(t *testing.T) {
 		alterFn: func(_ context.Context, opts snowflake.AlterWarehouseOptions) error {
 			alterCalled = true
 			assert.Equal(t, "desired comment", *opts.Comment)
+			obs.ShowOutput.Comment = *wh.Spec.Comment
 			return nil
 		},
 	}
@@ -436,6 +441,7 @@ func TestReconcile_DriftCorrection(t *testing.T) {
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 	rec := r.Recorder.(*record.FakeRecorder)
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	_, err = r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.True(t, alterCalled, "Alter should be called for drift correction")
@@ -488,6 +494,7 @@ func TestReconcile_DriftDetectOnly(t *testing.T) {
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 	rec := r.Recorder.(*record.FakeRecorder)
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.False(t, alterCalled, "Alter should NOT be called with detect-only policy")
@@ -518,7 +525,9 @@ func TestReconcile_DeleteWarehouse(t *testing.T) {
 
 	var dropCalled bool
 
-	mock := &mockService{
+	mock := &mockService{observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.WarehouseObservation, error) {
+		return successfulObservation(), nil
+	},
 		dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "ETL_WH", name.Name())
@@ -528,6 +537,7 @@ func TestReconcile_DeleteWarehouse(t *testing.T) {
 
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -558,6 +568,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -580,6 +591,7 @@ func TestReconcile_DeleteAlreadyGone(t *testing.T) {
 
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -593,7 +605,9 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 	now := metav1.Now()
 	wh.DeletionTimestamp = &now
 
-	mock := &mockService{
+	mock := &mockService{observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.WarehouseObservation, error) {
+		return successfulObservation(), nil
+	},
 		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
 			return fmt.Errorf("drop failed")
 		},
@@ -601,9 +615,11 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "drop failed")
+	assert.NotContains(t, err.Error(), "drop failed")
+	require.ErrorContains(t, err, "Snowflake operation failed")
 
 	got := &snowplanev1alpha1.Warehouse{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mywh", Namespace: "default"}, got))
@@ -639,12 +655,14 @@ func TestReconcile_MutableWarehouseTypeChange(t *testing.T) {
 		},
 		alterFn: func(_ context.Context, opts snowflake.AlterWarehouseOptions) error {
 			capturedAlterOpts = opts
+			obs.ShowOutput.Type = string(whType)
 			return nil
 		},
 	}
 
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -675,6 +693,7 @@ func TestReconcile_ImmutableNameChange(t *testing.T) {
 
 	r := newTestReconciler(mock, wh, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result, "immutable violation should not requeue")
@@ -728,7 +747,8 @@ func TestReconcile_ObserveError(t *testing.T) {
 
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "connection refused")
+	assert.NotContains(t, err.Error(), "connection refused")
+	require.ErrorContains(t, err, "Snowflake operation failed")
 
 	got := &snowplanev1alpha1.Warehouse{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mywh", Namespace: "default"}, got))
@@ -915,7 +935,7 @@ func TestValidateImmutableFields_NoShowOutput(t *testing.T) {
 // Tests: Deletion with missing ProviderConfig
 // --------------------------------------------------------------------------
 
-func TestReconcile_DeleteUnblockedWhenProviderConfigMissing(t *testing.T) {
+func TestReconcile_DeleteUnboundWithoutProvider(t *testing.T) {
 	t.Parallel()
 
 	wh := newTestWH("mywh", "default")
@@ -1115,6 +1135,7 @@ func TestReconcile_UseRole_PassedToServiceFactory(t *testing.T) {
 	)
 	r.GVK = snowplanev1alpha1.GroupVersion.WithKind("Warehouse")
 
+	testutil.BindManaged(t, r.Client, wh, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mywh", "default"))
 	require.NoError(t, err)
 

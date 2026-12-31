@@ -181,7 +181,7 @@ func TestReconcile_AddsFinalizer(t *testing.T) {
 
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
-	assert.Equal(t, time.Second, result.RequeueAfter, "should requeue after adding finalizer")
+	assert.Zero(t, result, "finalizer registration resumes from the watch")
 
 	got := &snowplanev1alpha1.AccountRole{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "myrole", Namespace: "default"}, got))
@@ -381,6 +381,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -417,6 +418,7 @@ func TestReconcile_UpdateWithChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -447,6 +449,7 @@ func TestReconcile_AlterFails(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "alter failed")
@@ -478,6 +481,7 @@ func TestReconcile_AlterTerminalError(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 
@@ -529,7 +533,9 @@ func TestReconcile_DeleteRole(t *testing.T) {
 	var dropCalled bool
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.AccountRoleObservation, error) {
+			return &snowflake.AccountRoleObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "DATA_ANALYST", name.Name())
 			return nil
@@ -538,6 +544,7 @@ func TestReconcile_DeleteRole(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -568,6 +575,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -590,6 +598,7 @@ func TestReconcile_DeleteAlreadyGone(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -604,13 +613,16 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 	role.DeletionTimestamp = &now
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.AccountRoleObservation, error) {
+			return &snowflake.AccountRoleObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
 			return fmt.Errorf("drop failed")
 		},
 	}
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -633,12 +645,13 @@ func TestReconcile_DeleteNoFinalizer(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
 }
 
-func TestReconcile_DeleteUnblockedWhenProviderConfigMissing(t *testing.T) {
+func TestReconcile_DeleteUnboundWithoutProvider(t *testing.T) {
 	t.Parallel()
 
 	role := newTestRole("myrole", "default")
@@ -655,7 +668,7 @@ func TestReconcile_DeleteUnblockedWhenProviderConfigMissing(t *testing.T) {
 
 	got := &snowplanev1alpha1.AccountRole{}
 	err = r.Client.Get(context.Background(), types.NamespacedName{Name: "myrole", Namespace: "default"}, got)
-	assert.True(t, apierrors.IsNotFound(err), "finalizer should be removed when PC is missing during deletion")
+	assert.True(t, apierrors.IsNotFound(err), "unbound claims must not block removal")
 }
 
 // --------------------------------------------------------------------------
@@ -682,6 +695,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result, "immutable violation should not requeue")
@@ -914,6 +928,7 @@ func TestReconcile_DriftCorrection(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err = r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.True(t, alterCalled, "Alter should be called for drift correction")
@@ -954,6 +969,7 @@ func TestReconcile_DriftDetectOnlyPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 	assert.False(t, alterCalled, "Alter should NOT be called with detect-only policy")
@@ -1009,6 +1025,7 @@ func TestReconcile_RecoverableClearedOnSuccess(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 
@@ -1035,6 +1052,7 @@ func TestReconcile_ClearTerminal_OnlyOnSuccess(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 
@@ -1095,7 +1113,9 @@ func TestReconcile_EventEmission_Delete(t *testing.T) {
 	role.DeletionTimestamp = &now
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.AccountRoleObservation, error) {
+			return &snowflake.AccountRoleObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
 			return nil
 		},
 	}
@@ -1103,6 +1123,7 @@ func TestReconcile_EventEmission_Delete(t *testing.T) {
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 	rec := r.Recorder.(*record.FakeRecorder)
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 
@@ -1179,6 +1200,7 @@ func TestReconcile_UnsetTriggered(t *testing.T) {
 
 	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 
@@ -1223,6 +1245,7 @@ func TestReconcile_UseRole_PassedToServiceFactory(t *testing.T) {
 	)
 	r.GVK = snowplanev1alpha1.GroupVersion.WithKind("AccountRole")
 
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrole", "default"))
 	require.NoError(t, err)
 
@@ -1245,4 +1268,81 @@ func TestWithRequeueInterval(t *testing.T) {
 	r := NewReconciler(nil, nil, nil, nil)
 	// WithRequeueInterval returns the reconciler for chaining.
 	assert.NotNil(t, r.WithRequeueInterval(10*time.Minute))
+}
+
+func TestDeleteRequiresFreshObservation(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		t.Run(fmt.Sprint("observation error=", failure), func(t *testing.T) {
+			role := newTestRole("myrole", "default")
+			now := metav1.Now()
+			role.Finalizers = []string{finalizerName}
+			role.DeletionTimestamp = &now
+			reads, drops := 0, 0
+			mock := &mockService{
+				observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.AccountRoleObservation, error) {
+					reads++
+					if failure {
+						return nil, fmt.Errorf("read failed")
+					}
+					if reads > 1 {
+						return successfulObservation(), nil
+					}
+					return &snowflake.AccountRoleObservation{}, nil
+				},
+				dropFn: func(context.Context, snowflake.AccountObjectIdentifier) error { drops++; return nil },
+			}
+			r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+			testutil.BindManaged(t, r.Client, role, r.Adapter)
+			req := testutil.ReconcileReq(role.Name, role.Namespace)
+			for range 2 {
+				_, err := r.Reconcile(t.Context(), req)
+				if failure {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+			}
+			require.Zero(t, drops)
+			if failure {
+				require.Equal(t, 2, reads)
+			} else {
+				require.Equal(t, 1, reads)
+			}
+			got := &snowplanev1alpha1.AccountRole{}
+			require.NoError(t, r.Client.Get(t.Context(), req.NamespacedName, got))
+			require.Contains(t, got.Finalizers, finalizerName)
+			if !failure {
+				require.Equal(t, snowplanev1alpha1.BindingHeld, got.Status.Binding.Phase)
+			}
+		})
+	}
+}
+
+func TestInterruptedAlterIsNotRepeated(t *testing.T) {
+	role := newTestRole("myrole", "default")
+	role.Finalizers = []string{finalizerName}
+	role.Status.ObservedGeneration = 1
+	role.Spec.Comment = testutil.Ptr("changed")
+	writes := 0
+	mock := &mockService{
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.AccountRoleObservation, error) {
+			return successfulObservation(), nil
+		},
+		alterFn: func(context.Context, snowflake.AlterAccountRoleOptions) error {
+			writes++
+			return fmt.Errorf("lost reply")
+		},
+	}
+	r := newTestReconciler(mock, role, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, role, r.Adapter)
+	req := testutil.ReconcileReq(role.Name, role.Namespace)
+	_, err := r.Reconcile(t.Context(), req)
+	require.Error(t, err)
+	_, err = r.Reconcile(t.Context(), req)
+	require.Equal(t, 1, writes)
+	require.NoError(t, err)
+	got := &snowplanev1alpha1.AccountRole{}
+	require.NoError(t, r.Client.Get(t.Context(), req.NamespacedName, got))
+	require.Equal(t, snowplanev1alpha1.BindingExecuting, got.Status.Binding.Phase)
+	require.False(t, conditions.IsTrue(got, snowplanev1alpha1.TypeReady))
 }

@@ -3,7 +3,6 @@ package snowflake
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 
 	"github.com/hupe1980/snowplane/internal/clients/snowflake/sqlbuilder"
@@ -147,12 +146,6 @@ func (c *TagAssociationClient) Observe(ctx context.Context, id TagAssociationIde
 	var tagValue sql.NullString
 
 	if err := c.client.QueryRow(ctx, buildGetTagSQL(id)).Scan(&tagValue); err != nil {
-		// SYSTEM$GET_TAG may return a SQL compilation error if the object
-		// does not exist or the tag does not exist. Treat these as "not found".
-		if IsObjectNotExistOrNotAuthorized(err) || errors.Is(err, ErrSQLCompilation) {
-			return &TagAssociationObservation{Exists: false}, nil
-		}
-
 		return nil, fmt.Errorf("observing tag association %s: %w", id, err)
 	}
 
@@ -186,11 +179,6 @@ func (c *TagAssociationClient) UnsetTag(ctx context.Context, opts UnsetTagOption
 	}
 
 	if _, err := c.client.Exec(ctx, buildUnsetTagSQL(opts)); err != nil {
-		// If the tag or object doesn't exist, treat as already gone.
-		if IsObjectNotExistOrNotAuthorized(err) {
-			return nil
-		}
-
 		return fmt.Errorf("unsetting tag %s from %s %s: %w", opts.TagName, opts.ObjectType, opts.ObjectName, err)
 	}
 

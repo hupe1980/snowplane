@@ -7,16 +7,25 @@ coverage.out
 .git/
 .gitignore
 
-# Documentation and prompts
-docs/
-_prompts/
+# Documentation and local design notes
+site/
+concepts/
 *.md
 !go.mod
 !go.sum
 
-# Test infrastructure
+# GitHub Spec Kit, ThreatSpec and local feature specifications
+.specify/
+specs/
+.agents/skills/speckit-*/
+.claude/skills/speckit-*/
+
+# Test infrastructure and local credentials
 test/
 keys/
+.env
+.env.*
+snowplane_test_setup.sql
 
 # Kubernetes manifests and Helm charts (not needed in image)
 charts/

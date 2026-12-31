@@ -1,7 +1,6 @@
 package snowplane_test
 
 import (
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -11,32 +10,7 @@ import (
 
 func helmTemplate(t *testing.T, setFlags ...string) string {
 	t.Helper()
-
-	root := repoRoot(t)
-	chartDir := root + "/charts/snowplane"
-
-	args := make([]string, 0, 5+2*len(setFlags))
-	args = append(args,
-		"template", "snowplane", chartDir,
-		"--show-only", "templates/networkpolicy.yaml",
-	)
-
-	for _, f := range setFlags {
-		args = append(args, "--set", f)
-	}
-
-	cmd := exec.Command("helm", args...)
-
-	out, err := cmd.CombinedOutput()
-	output := string(out)
-
-	if err != nil && strings.Contains(output, "could not find template") {
-		return ""
-	}
-
-	require.NoError(t, err, "helm template failed: %s", output)
-
-	return output
+	return helmTemplateShow(t, "networkpolicy.yaml", setFlags...)
 }
 
 func TestNetworkPolicy_EnabledByDefault(t *testing.T) {

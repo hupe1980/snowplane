@@ -45,9 +45,11 @@ spec:
       # Snowflake table name.
       name: string
       # Reference to a Database CR in the same namespace ({name: <cr-name>}).
-      databaseRef: object
+      databaseRef:
+        name: string | required=true
       # Reference to a Schema CR in the same namespace ({name: <cr-name>}).
-      schemaRef: object
+      schemaRef:
+        name: string | required=true
       # Column definitions (name, type, nullable, default, comment).
       columns: "[]object"
       # Tags to associate with the table. Each entry creates a TagAssociation.
@@ -56,9 +58,10 @@ spec:
       # Optional table comment.
       comment: string | default=""
       # ProviderConfig to use for Snowflake connectivity ({name: <cr-name>}).
-      providerRef: object
+      providerRef:
+        name: string | required=true
     status:
-      tableReady: ${table.status.conditions[?(@.type=="Ready")].status}
+      tableReady: ${table.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
       fullyQualifiedName: ${table.status.fullyQualifiedName}
 
   resources:

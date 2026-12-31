@@ -309,6 +309,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, task, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, task, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytask", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -317,10 +318,11 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 func TestReconcile_UpdateCommentChanged(t *testing.T) {
 	t.Parallel()
 
-	// Task supports CreateOrAlter (defaults to true), so updates use
+	// Task supports CreateOrAlter (explicitly enabled), so updates use
 	// the Create path with CREATE OR ALTER semantics, not Alter.
 	task := newTestTask("mytask", "default")
 	task.Finalizers = []string{finalizerName}
+	task.Spec.ManagementPolicies.CreateOrAlter = testutil.Ptr(true)
 	task.Status.ObservedGeneration = 1
 	task.Generation = 2
 	task.Status.DatabaseName = "MY_DB"
@@ -346,6 +348,7 @@ func TestReconcile_UpdateCommentChanged(t *testing.T) {
 
 	r := newTestReconciler(mock, task, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, task, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytask", "default"))
 	require.NoError(t, err)
 	assert.True(t, createCalled, "expected CREATE OR ALTER path for task updates")
@@ -358,6 +361,7 @@ func TestReconcile_CreateOrAlterFails(t *testing.T) {
 	// Task uses CREATE OR ALTER for updates, so failures come from createFn.
 	task := newTestTask("mytask", "default")
 	task.Finalizers = []string{finalizerName}
+	task.Spec.ManagementPolicies.CreateOrAlter = testutil.Ptr(true)
 	task.Status.ObservedGeneration = 1
 	task.Generation = 2
 	task.Status.DatabaseName = "MY_DB"
@@ -378,6 +382,7 @@ func TestReconcile_CreateOrAlterFails(t *testing.T) {
 
 	r := newTestReconciler(mock, task, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, task, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytask", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "create or alter failed")
@@ -400,7 +405,9 @@ func TestReconcile_Delete(t *testing.T) {
 	var dropCalled bool
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.TaskObservation, error) {
+			return &snowflake.TaskObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "MY_TASK", name.Name())
 			return nil
@@ -409,6 +416,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, task, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, task, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytask", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -440,6 +448,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, task, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, task, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytask", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -457,13 +466,16 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 	task.DeletionTimestamp = &now
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.SchemaObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.TaskObservation, error) {
+			return &snowflake.TaskObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.SchemaObjectIdentifier) error {
 			return fmt.Errorf("drop failed")
 		},
 	}
 
 	r := newTestReconciler(mock, task, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, task, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytask", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -499,6 +511,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 
 	// Immutable field violations are terminal — reconciler returns nil error
 	// but sets NotReady condition.
+	testutil.BindManaged(t, r.Client, task, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytask", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)

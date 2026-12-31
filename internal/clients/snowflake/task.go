@@ -60,7 +60,7 @@ type CreateTaskOptions struct {
 	ServerlessTaskMinStatementSize          *string
 	ServerlessTaskMaxStatementSize          *string
 
-	// UseCreateOrAlter emits CREATE OR ALTER TASK instead of CREATE TASK IF NOT EXISTS.
+	// UseCreateOrAlter emits CREATE OR ALTER TASK instead of CREATE TASK.
 	UseCreateOrAlter bool
 }
 
@@ -450,7 +450,7 @@ func (t *TaskClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier) 
 	}
 	defer closeRows(rows)
 
-	return scanTaskShowOutput(rows, name.Name())
+	return scanTaskShowOutput(rows, name)
 }
 
 // Observe combines ShowByID and ShowParameters into a TaskObservation.
@@ -477,8 +477,8 @@ func (t *TaskClient) Observe(ctx context.Context, name SchemaObjectIdentifier) (
 }
 
 // scanTaskShowOutput scans SHOW TASKS results for a matching row.
-func scanTaskShowOutput(rows *sql.Rows, name string) (*v1alpha1.TaskShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.TaskShowOutput, error) {
+func scanTaskShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.TaskShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.TaskShowOutput, error) {
 		return &v1alpha1.TaskShowOutput{
 			CreatedOn:                 m["created_on"],
 			Name:                      m["name"],

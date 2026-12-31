@@ -147,7 +147,7 @@ func validateImmutableFields(_ context.Context, wh *snowplanev1alpha1.Warehouse)
 	}
 
 	if wh.Status.ShowOutput != nil {
-		if wh.Status.ShowOutput.Name != "" && !strings.EqualFold(wh.Spec.Name, wh.Status.ShowOutput.Name) {
+		if wh.Status.ShowOutput.Name != "" && wh.Spec.Name != wh.Status.ShowOutput.Name {
 			return fmt.Errorf("spec.name is immutable after creation (current: %q, desired: %q)", wh.Status.ShowOutput.Name, wh.Spec.Name)
 		}
 
@@ -277,7 +277,7 @@ func buildAlterOptions(wh *snowplanev1alpha1.Warehouse, id snowflake.AccountObje
 			obsResourceMonitor = obs.ShowOutput.ResourceMonitor
 		}
 
-		if !strings.EqualFold(*wh.Spec.ResourceMonitor, obsResourceMonitor) {
+		if *wh.Spec.ResourceMonitor != obsResourceMonitor {
 			opts.ResourceMonitor = wh.Spec.ResourceMonitor
 		}
 	}
@@ -345,7 +345,7 @@ func detectDrift(wh *snowplanev1alpha1.Warehouse, obs *snowflake.WarehouseObserv
 
 	if obs.ShowOutput != nil {
 		// Immutable fields — cannot be changed via ALTER.
-		d.CompareStringValueFold("NAME", wh.Spec.Name, obs.ShowOutput.Name, true)
+		d.CompareStringValue("NAME", wh.Spec.Name, obs.ShowOutput.Name, true)
 
 		// Mutable fields.
 		if wh.Spec.WarehouseType != nil {
@@ -383,7 +383,7 @@ func detectDrift(wh *snowplanev1alpha1.Warehouse, obs *snowflake.WarehouseObserv
 		}
 
 		if wh.Spec.ResourceMonitor != nil {
-			d.CompareStringValueFold("RESOURCE_MONITOR", *wh.Spec.ResourceMonitor, obs.ShowOutput.ResourceMonitor, false)
+			d.CompareStringValue("RESOURCE_MONITOR", *wh.Spec.ResourceMonitor, obs.ShowOutput.ResourceMonitor, false)
 		}
 	}
 

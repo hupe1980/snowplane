@@ -20,7 +20,7 @@ func TestBuildCreateStorageIntegrationGCSSQL(t *testing.T) {
 
 		got, err := buildCreateStorageIntegrationGCSSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE STORAGE INTEGRATION IF NOT EXISTS "MY_GCS_INT"`)
+		assert.Contains(t, got, `CREATE STORAGE INTEGRATION "MY_GCS_INT"`)
 		assert.Contains(t, got, "TYPE = 'EXTERNAL_STAGE'")
 		assert.Contains(t, got, "STORAGE_PROVIDER = 'GCS'")
 		assert.Contains(t, got, "STORAGE_ALLOWED_LOCATIONS")

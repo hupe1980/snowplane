@@ -93,19 +93,17 @@ spec:
                     minLength: 1
                     type: string
                   namespace:
-                    description: |-
-                      Namespace of the referent. Defaults to the namespace of the
-                      referencing resource when omitted, enabling cross-namespace
-                      references in platform/project-team enterprise topologies.
+                    description: Namespace defaults to the local namespace. Remote
+                      references require provider approval.
                     type: string
                 required:
                 - name
                 type: object
               deletionPolicy:
-                default: Delete
+                default: Orphan
                 description: |-
-                  DeletionPolicy specifies what happens to the Snowflake resource when the CR is deleted.
-                  Defaults to "Delete".
+                  DeletionPolicy retains the target by default. Delete requests remote cleanup.
+                  Database, Schema, SecondaryDatabase and SharedDatabase only allow Orphan.
                 enum:
                 - Delete
                 - Orphan
@@ -116,38 +114,30 @@ spec:
                 properties:
                   adoptionPolicy:
                     default: fail-if-exists
-                    description: |-
-                      AdoptionPolicy controls how the reconciler handles a pre-existing
-                      Snowflake resource on first reconciliation.
-                      Defaults to "fail-if-exists".
+                    description: AdoptionPolicy requires explicit adoption of an existing,
+                      visible object.
                     enum:
                     - adopt
                     - fail-if-exists
                     type: string
                   createOrAlter:
-                    default: true
+                    default: false
                     description: |-
-                      CreateOrAlter controls whether CREATE OR ALTER is used instead of
-                      the legacy CREATE + ALTER two-step flow for supported resource types.
-                      Defaults to true.
+                      CreateOrAlter opts into full definitions on supported kinds. Omitted
+                      properties may reset. Updates use targeted ALTER by default.
                     type: boolean
                   driftPolicy:
                     default: correct
-                    description: |-
-                      DriftPolicy controls whether detected drift is corrected or only
-                      reported via conditions and events.
-                      Defaults to "correct".
+                    description: DriftPolicy controls correction of external changes.
+                      Both modes allow spec updates.
                     enum:
                     - correct
                     - detect-only
                     type: string
                   observeOnly:
                     description: |-
-                      ObserveOnly puts the resource into read-only mode. When true the
-                      controller will Observe the Snowflake resource and populate status
-                      but will never issue CREATE, ALTER, or DROP statements. Deletion
-                      of the CR removes the finalizer without dropping the Snowflake
-                      resource. Defaults to false.
+                      ObserveOnly reads status without taking ownership or changing Snowflake.
+                      Removing the resource leaves the target intact.
                     type: boolean
                 type: object
               name:
@@ -156,11 +146,8 @@ spec:
                 minLength: 1
                 type: string
               paused:
-                description: |-
-                  Paused suspends reconciliation of this resource. When true, the
-                  controller skips all Snowflake operations and sets Synced=False
-                  with reason ReconcilePaused. The Snowflake resource is not modified
-                  or deleted while paused.
+                description: Paused suspends Snowflake operations. Local retention
+                  can still finish.
                 type: boolean
               providerRef:
                 description: ProviderRef references the ProviderConfig to use for
@@ -174,9 +161,8 @@ spec:
                     type: string
                   namespace:
                     description: |-
-                      Namespace of the ProviderConfig. Defaults to the namespace of the
-                      referring resource. Set this to reference a ProviderConfig in a
-                      different namespace (e.g. a shared system namespace).
+                      Namespace defaults to the local namespace. Only an explicitly delegated
+                      Schema can use a remote provider.
                     type: string
                 type: object
               schemaName:
@@ -197,10 +183,8 @@ spec:
                     minLength: 1
                     type: string
                   namespace:
-                    description: |-
-                      Namespace of the referent. Defaults to the namespace of the
-                      referencing resource when omitted, enabling cross-namespace
-                      references in platform/project-team enterprise topologies.
+                    description: Namespace defaults to the local namespace. Remote
+                      references require provider approval.
                     type: string
                 required:
                 - name
@@ -237,10 +221,8 @@ spec:
                     minLength: 1
                     type: string
                   namespace:
-                    description: |-
-                      Namespace of the referent. Defaults to the namespace of the
-                      referencing resource when omitted, enabling cross-namespace
-                      references in platform/project-team enterprise topologies.
+                    description: Namespace defaults to the local namespace. Remote
+                      references require provider approval.
                     type: string
                 required:
                 - name
@@ -303,6 +285,95 @@ spec:
           status:
             description: StreamOnViewStatus defines the observed state of a StreamOnView.
             properties:
+              binding:
+                description: |-
+                  Binding records the external target and the last confirmed write phase.
+                  Observation alone never establishes a binding.
+                properties:
+                  account:
+                    description: Account is the Snowflake account identifier used
+                      for the binding.
+                    type: string
+                  attemptGeneration:
+                    description: AttemptGeneration ties an in-flight write to the
+                      requested version.
+                    format: int64
+                    type: integer
+                  identifier:
+                    description: Identifier is the adapter's exact external target,
+                      including its scope.
+                    type: string
+                  origin:
+                    description: Origin records how the resource acquired the target.
+                      Missing evidence cannot authorize writes.
+                    enum:
+                    - Create
+                    - Adopt
+                    type: string
+                  ownerUID:
+                    description: OwnerUID prevents transferring management between
+                      Kubernetes objects.
+                    type: string
+                  pendingSince:
+                    description: PendingSince records the start of bounded verification.
+                    format: date-time
+                    type: string
+                  phase:
+                    description: Phase records whether a write is pending, confirmed
+                      or fully reconciled.
+                    enum:
+                    - Executing
+                    - Created
+                    - Managed
+                    - Reverting
+                    - Held
+                    - Verifying
+                    - Retained
+                    type: string
+                  providerUID:
+                    description: ProviderUID prevents a replacement provider from
+                      inheriting write authority.
+                    type: string
+                  region:
+                    description: Region is the measured Snowflake region.
+                    type: string
+                  verificationReads:
+                    description: VerificationReads counts inconclusive observations
+                      after acknowledgement.
+                    format: int32
+                    type: integer
+                required:
+                - account
+                - identifier
+                - phase
+                type: object
+              comparison:
+                description: |-
+                  Comparison presents only field paths and a result for the specified generation.
+                  A match covers observable, explicitly managed fields. No values are serialized.
+                properties:
+                  fields:
+                    items:
+                      maxLength: 96
+                      type: string
+                    maxItems: 32
+                    type: array
+                  observedGeneration:
+                    format: int64
+                    type: integer
+                  outcome:
+                    enum:
+                    - Match
+                    - Change
+                    - Conflict
+                    - Incomplete
+                    type: string
+                  truncated:
+                    type: boolean
+                required:
+                - observedGeneration
+                - outcome
+                type: object
               conditions:
                 description: Conditions represent the latest available observations
                   of the resource's state.
@@ -376,10 +447,7 @@ spec:
                   LastAppliedSpecHash is the SHA-256 hash of the spec as of the last
                   successful reconciliation. The reconciler uses this to distinguish
                   spec changes (user edited the CR) from external drift (Snowflake
-                  state diverged without a spec change). This is more reliable than
-                  comparing ObservedGeneration vs Generation because metadata-only
-                  changes (labels, annotations) increment Generation without changing
-                  the spec.
+                  state diverged without a spec change). The hash describes desired fields only.
                 type: string
               lastReconcileTime:
                 description: |-
@@ -435,6 +503,33 @@ spec:
                   tableName:
                     description: TableName is the fully qualified source object name.
                     type: string
+                type: object
+              source:
+                description: ObservationSource links a successful read to the exact
+                  resource and provider revision.
+                properties:
+                  account:
+                    type: string
+                  credentialVersion:
+                    description: CredentialVersion must match the provider revision
+                      used for observation.
+                    type: string
+                  providerGeneration:
+                    format: int64
+                    type: integer
+                  providerUID:
+                    type: string
+                  region:
+                    type: string
+                  resourceUID:
+                    type: string
+                required:
+                - account
+                - credentialVersion
+                - providerGeneration
+                - providerUID
+                - region
+                - resourceUID
                 type: object
               trackedParameters:
                 description: TrackedParameters tracks which optional spec fields have

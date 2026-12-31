@@ -33,11 +33,10 @@ const testOriginalComment = "original"
 // --------------------------------------------------------------------------
 
 type mockService struct {
-	observeFn     func(ctx context.Context, name snowflake.AccountObjectIdentifier) (*snowflake.DatabaseObservation, error)
-	createFn      func(ctx context.Context, opts snowflake.CreateDatabaseOptions) error
-	alterFn       func(ctx context.Context, opts snowflake.AlterDatabaseOptions) error
-	dropFn        func(ctx context.Context, name snowflake.AccountObjectIdentifier) error
-	dropCascadeFn func(ctx context.Context, name snowflake.AccountObjectIdentifier) error
+	observeFn func(ctx context.Context, name snowflake.AccountObjectIdentifier) (*snowflake.DatabaseObservation, error)
+	createFn  func(ctx context.Context, opts snowflake.CreateDatabaseOptions) error
+	alterFn   func(ctx context.Context, opts snowflake.AlterDatabaseOptions) error
+	dropFn    func(ctx context.Context, name snowflake.AccountObjectIdentifier) error
 }
 
 func (m *mockService) Observe(ctx context.Context, name snowflake.AccountObjectIdentifier) (*snowflake.DatabaseObservation, error) {
@@ -72,14 +71,6 @@ func (m *mockService) Drop(ctx context.Context, name snowflake.AccountObjectIden
 	return nil
 }
 
-func (m *mockService) DropCascade(ctx context.Context, name snowflake.AccountObjectIdentifier) error {
-	if m.dropCascadeFn != nil {
-		return m.dropCascadeFn(ctx, name)
-	}
-
-	return nil
-}
-
 // --------------------------------------------------------------------------
 // Helpers
 // --------------------------------------------------------------------------
@@ -92,7 +83,7 @@ func newTestDB(name, namespace string) *snowplanev1alpha1.Database {
 			Generation: 1,
 		},
 		Spec: snowplanev1alpha1.DatabaseSpec{
-			CommonSpec: snowplanev1alpha1.CommonSpec{DeletionPolicy: snowplanev1alpha1.DeletionPolicyDelete,
+			CommonSpec: snowplanev1alpha1.CommonSpec{DeletionPolicy: snowplanev1alpha1.DeletionPolicyOrphan,
 				ProviderRef: snowplanev1alpha1.ProviderReference{Name: "default-pc"},
 			},
 			Name: "ANALYTICS",
@@ -178,7 +169,7 @@ func TestReconcile_CreateDatabase(t *testing.T) {
 	t.Parallel()
 
 	db := newTestDB("mydb", "default")
-	// Pre-add finalizer so we skip the finalizer-add requeue.
+	// Start after finalizer registration.
 	db.Finalizers = []string{finalizerName}
 
 	var capturedOpts snowflake.CreateDatabaseOptions
@@ -231,7 +222,7 @@ func TestReconcile_CreateTransientDatabase(t *testing.T) {
 
 	var capturedOpts snowflake.CreateDatabaseOptions
 	obs := successfulObservation()
-	obs.ShowOutput.Kind = "TRANSIENT"
+	obs.ShowOutput.Options = "TRANSIENT"
 
 	mock := &mockService{
 		observeFn: func() func(ctx context.Context, name snowflake.AccountObjectIdentifier) (*snowflake.DatabaseObservation, error) {
@@ -338,7 +329,8 @@ func TestReconcile_CreateFails(t *testing.T) {
 
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.Error(t, err) // original error returned for controller-runtime backoff
-	assert.Contains(t, err.Error(), "permission denied")
+	assert.NotContains(t, err.Error(), "permission denied")
+	require.ErrorContains(t, err, "Snowflake operation failed")
 
 	got := &snowplanev1alpha1.Database{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got))
@@ -392,6 +384,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -423,12 +416,14 @@ func TestReconcile_UpdateWithChanges(t *testing.T) {
 		},
 		alterFn: func(_ context.Context, opts snowflake.AlterDatabaseOptions) error {
 			capturedAlterOpts = opts
+			obs.ShowOutput.Comment = *db.Spec.Comment
 			return nil
 		},
 	}
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -460,12 +455,14 @@ func TestReconcile_DriftCorrection(t *testing.T) {
 		alterFn: func(_ context.Context, opts snowflake.AlterDatabaseOptions) error {
 			alterCalled = true
 			assert.Equal(t, "desired comment", *opts.Comment)
+			obs.ShowOutput.Comment = *db.Spec.Comment
 			return nil
 		},
 	}
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.True(t, alterCalled, "Alter should be called for drift correction")
@@ -498,6 +495,7 @@ func TestReconcile_DriftCorrection_DataRetention(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	require.NotNil(t, capturedAlterOpts.DataRetentionTimeInDays)
@@ -527,9 +525,11 @@ func TestReconcile_AlterFails(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "alter failed")
+	assert.NotContains(t, err.Error(), "alter failed")
+	require.ErrorContains(t, err, "Snowflake operation failed")
 
 	got := &snowplanev1alpha1.Database{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got))
@@ -559,6 +559,7 @@ func TestReconcile_AlterTerminalError(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 
@@ -587,7 +588,8 @@ func TestReconcile_ObserveError(t *testing.T) {
 
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.Error(t, err) // original error returned for backoff
-	assert.Contains(t, err.Error(), "connection refused")
+	assert.NotContains(t, err.Error(), "connection refused")
+	require.ErrorContains(t, err, "Snowflake operation failed")
 
 	got := &snowplanev1alpha1.Database{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got))
@@ -597,37 +599,6 @@ func TestReconcile_ObserveError(t *testing.T) {
 // --------------------------------------------------------------------------
 // Tests: Delete flow
 // --------------------------------------------------------------------------
-
-func TestReconcile_DeleteDatabase(t *testing.T) {
-	t.Parallel()
-
-	db := newTestDB("mydb", "default")
-	db.Finalizers = []string{finalizerName}
-	now := metav1.Now()
-	db.DeletionTimestamp = &now
-
-	var dropCalled bool
-
-	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
-			dropCalled = true
-			assert.Equal(t, "ANALYTICS", name.Name())
-			return nil
-		},
-	}
-
-	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-
-	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
-	require.NoError(t, err)
-	assert.Equal(t, ctrl.Result{}, result)
-	assert.True(t, dropCalled)
-
-	// After finalizer removal, the object should be gone (garbage collected by fake client).
-	got := &snowplanev1alpha1.Database{}
-	err = r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got)
-	assert.True(t, apierrors.IsNotFound(err), "object should be deleted after finalizer removal")
-}
 
 func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 	t.Parallel()
@@ -649,57 +620,11 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
 	assert.False(t, dropCalled, "should not drop when orphan policy")
-}
-
-func TestReconcile_DeleteAlreadyGone(t *testing.T) {
-	t.Parallel()
-
-	db := newTestDB("mydb", "default")
-	db.Finalizers = []string{finalizerName}
-	now := metav1.Now()
-	db.DeletionTimestamp = &now
-
-	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
-			return snowflake.ErrObjectNotFound
-		},
-	}
-
-	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-
-	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
-	require.NoError(t, err)
-	assert.Equal(t, ctrl.Result{}, result)
-}
-
-func TestReconcile_DeleteDropFails(t *testing.T) {
-	t.Parallel()
-
-	db := newTestDB("mydb", "default")
-	db.Finalizers = []string{finalizerName}
-	now := metav1.Now()
-	db.DeletionTimestamp = &now
-
-	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
-			return fmt.Errorf("drop failed")
-		},
-	}
-
-	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-
-	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "drop failed")
-
-	// Finalizer should still be present.
-	got := &snowplanev1alpha1.Database{}
-	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got))
-	assert.Contains(t, got.Finalizers, finalizerName)
 }
 
 func TestReconcile_DeleteNoFinalizer(t *testing.T) {
@@ -714,99 +639,10 @@ func TestReconcile_DeleteNoFinalizer(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
-}
-
-func TestReconcile_DeleteCascadeWithForceDestroy(t *testing.T) {
-	t.Parallel()
-
-	db := newTestDB("mydb", "default")
-	db.Finalizers = []string{finalizerName}
-	db.Annotations = map[string]string{
-		snowplanev1alpha1.AnnotationForceDestroy: "true",
-	}
-	now := metav1.Now()
-	db.DeletionTimestamp = &now
-
-	var cascadeCalled bool
-
-	mock := &mockService{
-		dropCascadeFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
-			cascadeCalled = true
-			assert.Equal(t, "ANALYTICS", name.Name())
-			return nil
-		},
-	}
-
-	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-
-	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
-	require.NoError(t, err)
-	assert.Equal(t, ctrl.Result{}, result)
-	assert.True(t, cascadeCalled, "should use cascade drop with force-destroy annotation")
-}
-
-func TestReconcile_DeleteCascadeDropFails(t *testing.T) {
-	t.Parallel()
-
-	db := newTestDB("mydb", "default")
-	db.Finalizers = []string{finalizerName}
-	db.Annotations = map[string]string{
-		snowplanev1alpha1.AnnotationForceDestroy: "true",
-	}
-	now := metav1.Now()
-	db.DeletionTimestamp = &now
-
-	mock := &mockService{
-		dropCascadeFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
-			return fmt.Errorf("cascade drop failed")
-		},
-	}
-
-	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-
-	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "cascade drop failed")
-
-	// Finalizer should still be present.
-	got := &snowplanev1alpha1.Database{}
-	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got))
-	assert.Contains(t, got.Finalizers, finalizerName)
-}
-
-func TestReconcile_DeleteWithoutForceDestroyUsesRegularDrop(t *testing.T) {
-	t.Parallel()
-
-	db := newTestDB("mydb", "default")
-	db.Finalizers = []string{finalizerName}
-	// No force-destroy annotation
-	now := metav1.Now()
-	db.DeletionTimestamp = &now
-
-	var dropCalled bool
-	var cascadeCalled bool
-
-	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
-			dropCalled = true
-			return nil
-		},
-		dropCascadeFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
-			cascadeCalled = true
-			return nil
-		},
-	}
-
-	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-
-	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
-	require.NoError(t, err)
-	assert.Equal(t, ctrl.Result{}, result)
-	assert.True(t, dropCalled, "should use regular drop without force-destroy annotation")
-	assert.False(t, cascadeCalled, "should NOT use cascade drop without force-destroy annotation")
 }
 
 // --------------------------------------------------------------------------
@@ -829,6 +665,7 @@ func TestReconcile_ImmutableTransientChange(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result, "immutable violation should not requeue")
@@ -1072,7 +909,7 @@ func TestValidateImmutableFields_TransientUnchanged(t *testing.T) {
 	db := newTestDB("mydb", "default")
 	db.Status.ObservedGeneration = 1
 	db.Spec.Transient = true
-	db.Status.ShowOutput = &snowplanev1alpha1.DatabaseShowOutput{Kind: "TRANSIENT"}
+	db.Status.ShowOutput = &snowplanev1alpha1.DatabaseShowOutput{Options: "TRANSIENT"}
 
 	err := validateImmutableFields(context.Background(), db)
 	assert.NoError(t, err)
@@ -1112,6 +949,7 @@ func TestReconcile_ClearTerminal_OnlyOnSuccess(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 
@@ -1231,6 +1069,7 @@ func TestReconcile_EventEmission_Update(t *testing.T) {
 			return obs, nil
 		},
 		alterFn: func(_ context.Context, _ snowflake.AlterDatabaseOptions) error {
+			obs.ShowOutput.Comment = *db.Spec.Comment
 			return nil
 		},
 	}
@@ -1238,6 +1077,7 @@ func TestReconcile_EventEmission_Update(t *testing.T) {
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 	rec := r.Recorder.(*record.FakeRecorder)
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 
@@ -1245,37 +1085,6 @@ func TestReconcile_EventEmission_Update(t *testing.T) {
 	require.Len(t, events, 1)
 	assert.Contains(t, events[0], "Normal")
 	assert.Contains(t, events[0], "ReconcileSuccess")
-}
-
-func TestReconcile_EventEmission_Delete(t *testing.T) {
-	t.Parallel()
-
-	db := newTestDB("mydb", "default")
-	db.Finalizers = []string{finalizerName}
-	now := metav1.Now()
-	db.DeletionTimestamp = &now
-
-	obs := successfulObservation()
-
-	mock := &mockService{
-		observeFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) (*snowflake.DatabaseObservation, error) {
-			return obs, nil
-		},
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
-			return nil
-		},
-	}
-
-	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-	rec := r.Recorder.(*record.FakeRecorder)
-
-	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
-	require.NoError(t, err)
-
-	events := testutil.DrainEvents(rec)
-	require.Len(t, events, 1)
-	assert.Contains(t, events[0], "Normal")
-	assert.Contains(t, events[0], "Deleting")
 }
 
 func TestReconcile_EventEmission_CreateFails(t *testing.T) {
@@ -1409,7 +1218,7 @@ func TestReconcile_TrackedParametersPersistedOnCreate(t *testing.T) {
 	assert.ElementsMatch(t, []string{"COMMENT", "DATA_RETENTION_TIME_IN_DAYS"}, got.Status.TrackedParameters)
 }
 
-func TestReconcile_UnsetTriggered(t *testing.T) {
+func TestReconcile_UnprovenUnsetBlocked(t *testing.T) {
 	t.Parallel()
 
 	db := newTestDB("mydb", "default")
@@ -1437,10 +1246,15 @@ func TestReconcile_UnsetTriggered(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 
-	assert.Contains(t, capturedAlterOpts.UnsetFields, "COMMENT")
+	assert.Empty(t, capturedAlterOpts.UnsetFields)
+	require.NoError(t, r.Client.Get(t.Context(), types.NamespacedName{Name: db.Name, Namespace: db.Namespace}, db))
+	require.NotNil(t, db.Status.Comparison)
+	require.Equal(t, "Incomplete", db.Status.Comparison.Outcome)
+	require.Equal(t, []string{"COMMENT"}, db.Status.TrackedParameters)
 }
 
 // --------------------------------------------------------------------------
@@ -1489,6 +1303,7 @@ func TestReconcile_RecoverableClearedOnSuccess(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 
@@ -1501,7 +1316,7 @@ func TestReconcile_RecoverableClearedOnSuccess(t *testing.T) {
 // Tests: Deletion with missing ProviderConfig
 // --------------------------------------------------------------------------
 
-func TestReconcile_DeleteUnblockedWhenProviderConfigMissing(t *testing.T) {
+func TestReconcile_DeleteUnboundWithoutProvider(t *testing.T) {
 	t.Parallel()
 
 	db := newTestDB("mydb", "default")
@@ -1509,7 +1324,7 @@ func TestReconcile_DeleteUnblockedWhenProviderConfigMissing(t *testing.T) {
 	now := metav1.Now()
 	db.DeletionTimestamp = &now
 
-	// No ProviderConfig or Secret — provider resolution will fail.
+	// No ProviderConfig or Secret — an unbound claim needs neither.
 	mock := &mockService{}
 	r := newTestReconciler(mock, db)
 
@@ -1520,7 +1335,7 @@ func TestReconcile_DeleteUnblockedWhenProviderConfigMissing(t *testing.T) {
 	// Finalizer should be removed — object should be gone.
 	got := &snowplanev1alpha1.Database{}
 	err = r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got)
-	assert.True(t, apierrors.IsNotFound(err), "finalizer should be removed when PC is missing during deletion")
+	assert.True(t, apierrors.IsNotFound(err), "unbound claims must not block removal")
 }
 
 // --------------------------------------------------------------------------
@@ -1548,6 +1363,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result, "immutable violation should not requeue")
@@ -1555,34 +1371,6 @@ func TestReconcile_ImmutableName(t *testing.T) {
 	got := &snowplanev1alpha1.Database{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got))
 	assert.True(t, conditions.IsTerminal(got))
-}
-
-// --------------------------------------------------------------------------
-// Tests: Drop sets Recoverable condition
-// --------------------------------------------------------------------------
-
-func TestReconcile_DeleteDropFailsSetsRecoverable(t *testing.T) {
-	t.Parallel()
-
-	db := newTestDB("mydb", "default")
-	db.Finalizers = []string{finalizerName}
-	now := metav1.Now()
-	db.DeletionTimestamp = &now
-
-	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
-			return fmt.Errorf("connection timeout")
-		},
-	}
-
-	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-
-	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
-	require.Error(t, err)
-
-	got := &snowplanev1alpha1.Database{}
-	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mydb", Namespace: "default"}, got))
-	assert.True(t, conditions.IsRecoverable(got))
 }
 
 // --------------------------------------------------------------------------
@@ -1613,12 +1401,14 @@ func TestReconcile_DriftCorrection_SetsDriftDetectedCondition(t *testing.T) {
 		},
 		alterFn: func(_ context.Context, _ snowflake.AlterDatabaseOptions) error {
 			alterCalled = true
+			obs.ShowOutput.Comment = *db.Spec.Comment
 			return nil
 		},
 	}
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.True(t, alterCalled)
@@ -1672,6 +1462,7 @@ func TestReconcile_DriftDetectOnlyPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 	assert.False(t, alterCalled, "Alter should NOT be called with detect-only policy")
@@ -1718,6 +1509,7 @@ func TestReconcile_DriftClearedAfterCorrection(t *testing.T) {
 
 	r := newTestReconciler(mock, db, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 
@@ -1841,6 +1633,7 @@ func TestReconcile_UseRole_PassedToServiceFactory(t *testing.T) {
 	)
 	r.GVK = snowplanev1alpha1.GroupVersion.WithKind("Database")
 
+	testutil.BindManaged(t, r.Client, db, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydb", "default"))
 	require.NoError(t, err)
 
@@ -1948,4 +1741,30 @@ func TestReconcile_SpecValidation_RejectsRetentionOutOfRange(t *testing.T) {
 	termCond := conditions.Get(got, snowplanev1alpha1.TypeReady)
 	require.NotNil(t, termCond)
 	assert.Contains(t, termCond.Message, "spec.dataRetentionTimeInDays")
+}
+
+func TestParentRetention(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		obj := newTestDB("parent", "default")
+		obj.Finalizers = []string{finalizerName}
+		obj.Spec.DeletionPolicy = snowplanev1alpha1.DeletionPolicyDelete
+		if force {
+			obj.Annotations = map[string]string{snowplanev1alpha1.AnnotationForceDestroy: "true"}
+		}
+		now := metav1.Now()
+		obj.DeletionTimestamp = &now
+		r := newTestReconciler(&mockService{}, obj)
+		testutil.BindManaged(t, r.Client, obj, r.Adapter)
+		req := testutil.ReconcileReq("parent", "default")
+		_, err := r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		require.NoError(t, r.Client.Get(t.Context(), req.NamespacedName, obj))
+		require.Contains(t, obj.Finalizers, finalizerName)
+		require.Equal(t, "ParentRetentionRequired", conditions.Get(obj, snowplanev1alpha1.TypeReady).Reason)
+		obj.Spec.DeletionPolicy = snowplanev1alpha1.DeletionPolicyOrphan
+		require.NoError(t, r.Client.Update(t.Context(), obj))
+		_, err = r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		require.True(t, apierrors.IsNotFound(r.Client.Get(t.Context(), req.NamespacedName, obj)))
+	}
 }

@@ -11,7 +11,7 @@ spec:
   transient: true
   managedAccess: true
   comment: "Staging area for analytics pipelines"
-  dataRetentionTimeInDays: 7
+  dataRetentionTimeInDays: 1
   maxDataExtensionTimeInDays: 14
   replaceInvalidCharacters: true
   defaultDDLCollation: "en-ci"
@@ -19,6 +19,6 @@ spec:
   logLevel: INFO
   metricLevel: ALL
   traceLevel: ON_EVENT
-  deletionPolicy: Delete
+  deletionPolicy: Orphan
   providerRef:
     name: default

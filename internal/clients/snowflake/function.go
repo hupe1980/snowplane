@@ -46,7 +46,7 @@ type CreateFunctionOptions struct {
 	Comment                    *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER FUNCTION instead of
-	// CREATE FUNCTION IF NOT EXISTS.
+	// CREATE FUNCTION.
 	UseCreateOrAlter bool
 }
 
@@ -310,7 +310,7 @@ func (f *FunctionClient) ShowByID(ctx context.Context, name SchemaObjectIdentifi
 	}
 	defer closeRows(rows)
 
-	return scanFunctionShowOutput(rows, name.Name(), argTypes)
+	return scanFunctionShowOutput(rows, name, argTypes)
 }
 
 // Observe combines ShowByID into a FunctionObservation.
@@ -330,57 +330,20 @@ func (f *FunctionClient) Observe(ctx context.Context, name SchemaObjectIdentifie
 	}, nil
 }
 
-// scanFunctionShowOutput scans SHOW USER FUNCTIONS results for a matching row.
-func scanFunctionShowOutput(rows *sql.Rows, name string, argTypes []string) (*v1alpha1.FunctionShowOutput, error) {
-	cols, err := rows.Columns()
+func scanFunctionShowOutput(rows *sql.Rows, name SchemaObjectIdentifier, argTypes []string) (*v1alpha1.FunctionShowOutput, error) {
+	m, err := scanCallableRow(rows, name, argTypes, userFunction)
 	if err != nil {
-		return nil, fmt.Errorf("reading columns: %w", err)
+		return nil, err
 	}
-
-	for rows.Next() {
-		values := make([]sql.NullString, len(cols))
-		ptrs := make([]any, len(cols))
-
-		for i := range values {
-			ptrs[i] = &values[i]
-		}
-
-		if err := rows.Scan(ptrs...); err != nil {
-			return nil, fmt.Errorf("scanning row: %w", err)
-		}
-
-		colMap := make(map[string]string, len(cols))
-		for i, col := range cols {
-			if values[i].Valid {
-				colMap[col] = values[i].String
-			}
-		}
-
-		if !strings.EqualFold(colMap["name"], name) {
-			continue
-		}
-
-		// Match by argument types to handle overloading.
-		if !matchProcedureArgTypes(colMap["arguments"], name, argTypes) {
-			continue
-		}
-
-		return &v1alpha1.FunctionShowOutput{
-			CreatedOn:    colMap["created_on"],
-			Name:         colMap["name"],
-			DatabaseName: colMap["catalog_name"],
-			SchemaName:   colMap["schema_name"],
-			Arguments:    colMap["arguments"],
-			Description:  colMap["description"],
-			Language:     colMap["language"],
-			IsSecure:     strings.EqualFold(colMap["is_secure"], "Y"),
-			Owner:        colMap["owner"],
-		}, nil
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating rows: %w", err)
-	}
-
-	return nil, ErrObjectNotFound
+	return &v1alpha1.FunctionShowOutput{
+		CreatedOn:    m["created_on"],
+		Name:         m["name"],
+		DatabaseName: m["catalog_name"],
+		SchemaName:   m["schema_name"],
+		Arguments:    m["arguments"],
+		Description:  m["description"],
+		Language:     m["language"],
+		IsSecure:     strings.EqualFold(m["is_secure"], "Y"),
+		Owner:        m["owner"],
+	}, nil
 }

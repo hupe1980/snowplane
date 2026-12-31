@@ -1,5 +1,5 @@
-# SQLStatement with minimal configuration.
-# Executes a single SQL statement (not observable, not revertible).
+# Requires controller.enableSQLStatement=true and explicit access to SQLStatement.
+# No observation query or rollback. The table remains after deletion.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: SQLStatement
 metadata:
@@ -9,7 +9,7 @@ spec:
   providerRef:
     name: default
   execute: |
-    CREATE TABLE IF NOT EXISTS MY_DB.PUBLIC.AUDIT_LOG (
+    CREATE TABLE IF NOT EXISTS MY_DATABASE.MY_SCHEMA.AUDIT_LOG (
       id INT AUTOINCREMENT,
       event_type STRING,
       event_time TIMESTAMP_LTZ DEFAULT CURRENT_TIMESTAMP()

@@ -1,0 +1,16 @@
+# The directory table is the source for streamondirectorytable_basic.yaml.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: InternalStage
+metadata:
+  name: my-stage
+  namespace: snowplane-system
+spec:
+  name: FILES
+  providerRef:
+    name: default
+  databaseRef:
+    name: my-database
+  schemaRef:
+    name: my-schema
+  directory:
+    enable: true

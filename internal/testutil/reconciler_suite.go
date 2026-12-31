@@ -3,7 +3,6 @@ package testutil
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -125,7 +124,7 @@ func (c ReconcileSuiteConfig) Run(t *testing.T) {
 
 		result, err := r.Reconciler.Reconcile(context.Background(), ReconcileReq("test-obj", "default"))
 		require.NoError(t, err)
-		assert.Equal(t, time.Second, result.RequeueAfter, "should requeue after adding finalizer")
+		assert.Zero(t, result, "finalizer registration resumes from the watch")
 
 		got := c.NewBlankObject()
 		require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{

@@ -1,0 +1,31 @@
+# Inspect an existing preview. The platform manages both resources.
+# Replace the sandbox account, user and key reference before applying.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: ProviderConfig
+metadata:
+  name: preview
+  namespace: preview
+spec:
+  account: example-sandbox
+  user: SVC_PREVIEW_INSPECTOR
+  role: PREVIEW_INSPECTOR
+  authenticationType: KeyPair
+  credentials:
+    secretRef: {name: preview-credentials, key: privateKey}
+  allowedDatabases: [SANDBOX]
+  allowedSchemas: [SANDBOX.APPS]
+---
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: Streamlit
+metadata:
+  name: sales-preview
+  namespace: preview
+spec:
+  providerRef: {name: preview}
+  name: SALES_PREVIEW
+  databaseName: SANDBOX
+  schemaName: APPS
+  warehouseName: PREVIEW_WH
+  managementPolicies:
+    observeOnly: true
+  deletionPolicy: Orphan

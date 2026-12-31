@@ -7,10 +7,7 @@ import (
 	"strings"
 
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -123,51 +120,7 @@ func newAdapter(c client.Client, recorder record.EventRecorder, sf ServiceFactor
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.AuthenticationPolicy{},
-				".spec.databaseRef.name",
-				func(o client.Object) []string {
-					ap, ok := o.(*snowplanev1alpha1.AuthenticationPolicy)
-					if !ok || ap.Spec.DatabaseRef == nil {
-						return nil
-					}
-
-					return []string{ap.Spec.DatabaseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.databaseRef.name: %w", err)
-			}
-
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.AuthenticationPolicy{},
-				".spec.schemaRef.name",
-				func(o client.Object) []string {
-					ap, ok := o.(*snowplanev1alpha1.AuthenticationPolicy)
-					if !ok || ap.Spec.SchemaRef == nil {
-						return nil
-					}
-
-					return []string{ap.Spec.SchemaRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.schemaRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() client.ObjectList { return &snowplanev1alpha1.AuthenticationPolicyList{} }, ".spec.databaseRef.name", "listing authentication policies for database watch")),
-			)
-
-			bldr.Watches(
-				&snowplanev1alpha1.Schema{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() client.ObjectList { return &snowplanev1alpha1.AuthenticationPolicyList{} }, ".spec.schemaRef.name", "listing authentication policies for schema watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.WatchScope(&snowplanev1alpha1.AuthenticationPolicy{}, &snowplanev1alpha1.AuthenticationPolicyList{}),
 	}
 }
 

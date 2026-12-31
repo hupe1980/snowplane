@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# setup-e2e-kind.sh — Bootstrap a kind cluster with the Snowplane operator
-# for **manual** E2E testing or local development.
-#
-# NOTE: The automated E2E test suite (go test -tags e2e ./test/e2e/) now uses
-# a self-contained k3s testcontainer and no longer requires this script.
-# This script is kept in hack/ for ad-hoc / interactive testing.
+# Start a kind cluster for manual testing. The automated suite uses k3s.
 #
 # Prerequisites:
 #   docker, kind (>=0.27), kubectl, helm

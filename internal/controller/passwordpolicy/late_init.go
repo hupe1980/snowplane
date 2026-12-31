@@ -32,7 +32,6 @@ func lateInitInt32FromMap(target **int32, m map[string]string, key string) bool 
 }
 
 // lateInitialize fills nil spec fields from the observed Snowflake state.
-// Only called during adoption (adoptionPolicy=adopt, first reconcile).
 // Ref fields (DatabaseRef, SchemaRef) are excluded.
 func lateInitialize(obj *snowplanev1alpha1.PasswordPolicy, obs *reconciler.Observation[*snowflake.PasswordPolicyObservation]) bool {
 	detail := obs.Detail

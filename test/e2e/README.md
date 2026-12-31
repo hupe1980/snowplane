@@ -1,85 +1,50 @@
-# Snowplane E2E Tests
+# Live Snowflake tests
 
-End-to-end tests that deploy the Snowplane operator into a self-contained
-**k3s testcontainer** and test against a real Snowflake account.
+These tests use a real Snowflake account. They can create and remove objects, change privileges and consume credits. Reserve an isolated sandbox and a dedicated role. For local Kubernetes tests with fake Snowflake services, use `just test-integration`.
 
-The test harness (`TestMain`) automatically:
+## Before connecting
 
-1. Builds the operator Docker image
-2. Starts a k3s container via [testcontainers-go](https://golang.testcontainers.org/modules/k3s/)
-3. Loads the image, installs CRDs, and deploys the Helm chart
-4. Creates a ProviderConfig + Snowflake credentials Secret
-5. Runs all E2E tests
-6. Tears everything down (container auto-terminates)
+Use the Go version in `go.mod`, Docker with enough resources for k3s, Helm, kubectl and just. Check the user’s effective privileges, inherited roles and secondary roles with the sandbox administrator. Grant only the operations needed for the selected tests. A role name alone cannot establish the scope of its privileges.
 
-No external `kind` cluster or setup scripts required.
+Use a secret manager to provide credentials to the test process. Keep private keys, passwords and cleanup files outside the repository.
 
-## Prerequisites
+| Environment variable | Required value |
+| --- | --- |
+| `SNOWPLANE_E2E_OPT_IN` | `isolated-sandbox` |
+| `SNOWPLANE_E2E_ACCOUNT` | Independently approved organization and account name in `ORG-ACCOUNT` form |
+| `SNOWPLANE_E2E_OWNER` | Person or team responsible for cleanup, using letters, digits, dots, underscores or hyphens |
+| `SNOWPLANE_E2E_LEDGER` | Absolute path for a **new** file inside a private directory. Each attempt needs its own path. |
+| `SNOWFLAKE_ACCOUNT` | Sandbox account identifier matching the approved account |
+| `SNOWFLAKE_USER` | Dedicated uppercase user beginning with `SNOWPLANE_E2E_` |
+| `SNOWFLAKE_ROLE` | Dedicated uppercase role beginning with `SNOWPLANE_E2E_`. Administrative roles and names containing `ADMIN` are refused. |
+| `SNOWFLAKE_PRIVATE_KEY` or `SNOWFLAKE_PASSWORD` | Supply exactly one. Use the PEM key contents for key-pair authentication. |
+| `SNOWFLAKE_WAREHOUSE` | Optional warehouse for operations that need compute |
 
-| Tool    | Minimum Version | Install                                  |
-|---------|-----------------|------------------------------------------|
-| Go      | 1.25            | https://go.dev/dl/                       |
-| Docker  | 24+             | https://docs.docker.com/install/         |
-| kubectl | 1.30+           | https://kubernetes.io/docs/tasks/tools/  |
-| Helm    | 3.x             | https://helm.sh/docs/intro/install/      |
+The harness checks the active account, user and role, creates a private ledger and installs Snowplane in a disposable k3s cluster.
 
-> **Note:** `kind` is no longer required for automated E2E tests. A manual
-> kind-based setup is available in `hack/setup-e2e-kind.sh` for interactive
-> testing.
+## GitHub Actions
 
-## Snowflake Configuration
+The protected GitHub job runs only the warehouse smoke test on an approved tag with manual sandbox opt-in. Configure the `snowflake-sandbox` environment with variables `SANDBOX_ACCOUNT`, `SANDBOX_ROLE` and `SANDBOX_CLEANUP_OWNER` plus secrets `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER` and `SNOWFLAKE_PRIVATE_KEY`. Restrict access to the workflow and the ledger artifact.
 
-Export the following environment variables (or `source .env`):
+## Run from the repository root
 
-```bash
-export SNOWFLAKE_ACCOUNT="<your-account-identifier>"
-export SNOWFLAKE_USER="<your-user>"
-# One of:
-export SNOWFLAKE_PASSWORD="<your-password>"
-export SNOWFLAKE_PRIVATE_KEY="<PEM-encoded-private-key>"
+Check the guards and compile the suite offline first.
 
-export SNOWFLAKE_ROLE="SYSADMIN"        # optional, default SYSADMIN
-export SNOWFLAKE_WAREHOUSE="COMPUTE_WH" # optional
+```sh
+go test ./test/e2e/preflight
+go test -tags e2e -c -o /tmp/snowplane-e2e.test ./test/e2e
 ```
 
-## Running
+With a reviewed sandbox, run the focused live exercise.
 
-```bash
-# Via just (recommended)
-just test-e2e
-
-# Or directly
-source .env
-go test -tags e2e -v -timeout 20m -count=1 ./test/e2e/
+```sh
+go test -tags e2e -run '^TestWarehouse_FullLifecycle$' -timeout 20m -count=1 ./test/e2e
 ```
 
-## Manual Kind-Based Testing
+`just test-e2e` exercises the full suite, including grants, policies and retained databases. It requires a broader sandbox scope. The separate `just e2e-setup-kind` recipe is for manual testing.
 
-For interactive / ad-hoc testing you can still use the kind-based scripts:
+## Account for cleanup
 
-```bash
-just e2e-setup-kind    # hack/setup-e2e-kind.sh
-# ... iterate manually ...
-just e2e-teardown-kind # hack/teardown-e2e-kind.sh
-```
+Review the JSON Lines ledger after **every** run, especially after interruption. Compare each attempted effect with its recorded outcome and check unresolved objects individually in the approved sandbox. A removed Kubernetes resource or terminated cluster cannot establish deletion of a Snowflake object. Database and Schema resources are deliberately retained by the controller. The named owner must review those objects and record their disposition separately. Avoid wildcard cleanup. The GitHub job attempts to preserve its ledger for seven days. A runner lost before the upload may require checking the sandbox audit history directly.
 
-## Test Matrix
-
-| File                     | Coverage                                     |
-|--------------------------|----------------------------------------------|
-| `database_test.go`       | Database lifecycle, drift, orphan delete      |
-| `schema_test.go`         | Schema lifecycle (depends on database)        |
-| `warehouse_test.go`      | Warehouse lifecycle, drift, orphan            |
-| `user_test.go`           | User lifecycle                                |
-| `role_test.go`           | AccountRole + DatabaseRole lifecycle          |
-| `table_test.go`          | Table lifecycle (database + schema deps)      |
-| `view_test.go`           | View lifecycle (database + schema + table)    |
-| `internalstage_test.go`  | InternalStage lifecycle (database + schema deps) |
-| `cross_resource_test.go` | Database -> Schema -> DatabaseRole chain      |
-| `fieldexport_test.go`    | FieldExport -> ConfigMap / Secret             |
-| `adoption_test.go`       | Pre-create in SF -> adopt via annotation      |
-| `grant_test.go`          | AccountRole / DatabaseRole / future grants    |
-| `policy_test.go`         | NetworkPolicy, PasswordPolicy, MaskingPolicy  |
-| `task_test.go`           | Task lifecycle (database + schema deps)       |
-| `stream_test.go`         | Stream lifecycle (database + schema + table)  |
-| `apiintegration_test.go` | APIIntegration lifecycle, orphan delete        |
+A connection, this smoke test or a local mock cannot establish full pilot readiness. Keep evidence for each lifecycle operation, revision and account layout separate.

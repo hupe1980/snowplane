@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/pbkdf2"
 
-	gosnowflake "github.com/snowflakedb/gosnowflake"
+	gosnowflake "github.com/snowflakedb/gosnowflake/v2"
 )
 
 func TestConfigDefaults(t *testing.T) {
@@ -110,7 +110,16 @@ func TestNewClient_NoCredentials(t *testing.T) {
 		User:    "user",
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "either Password, PrivateKey, or TokenFilePath must be provided")
+	assert.Contains(t, err.Error(), "provide a password, private key or workload identity")
+}
+
+func TestNewClient_CloudIdentityWithoutTokenFile(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []string{"AWS", "GCP", "Azure"} {
+		c, err := NewClient(Config{Account: "acct", User: "user", WorkloadIdentityProvider: provider})
+		require.NoError(t, err)
+		require.NoError(t, c.Close())
+	}
 }
 
 func TestZeroize(t *testing.T) {

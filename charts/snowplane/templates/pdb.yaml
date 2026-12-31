@@ -7,7 +7,11 @@ metadata:
   labels:
     {{- include "snowplane.labels" . | nindent 4 }}
 spec:
+  {{- if hasKey .Values.podDisruptionBudget "minAvailable" }}
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  {{- else }}
   maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "snowplane.selectorLabels" . | nindent 6 }}

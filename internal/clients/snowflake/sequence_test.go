@@ -21,7 +21,7 @@ func TestBuildCreateSequenceSQL(t *testing.T) {
 		}
 		got, err := buildCreateSequenceSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SEQUENCE IF NOT EXISTS "DB"."SCH"."MY_SEQ"`)
+		assert.Contains(t, got, `CREATE SEQUENCE "DB"."SCH"."MY_SEQ"`)
 	})
 
 	t.Run("WithAllOptions", func(t *testing.T) {
@@ -39,7 +39,7 @@ func TestBuildCreateSequenceSQL(t *testing.T) {
 		}
 		got, err := buildCreateSequenceSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SEQUENCE IF NOT EXISTS "DB"."SCH"."MY_SEQ"`)
+		assert.Contains(t, got, `CREATE SEQUENCE "DB"."SCH"."MY_SEQ"`)
 		assert.Contains(t, got, "START = 100")
 		assert.Contains(t, got, "INCREMENT = 5")
 		assert.Contains(t, got, "ORDER")

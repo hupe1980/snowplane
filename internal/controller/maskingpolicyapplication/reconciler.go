@@ -7,10 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
@@ -167,35 +164,11 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.MaskingPolicyApplication{},
-				mpaIndexPolicyRef,
-				func(o sigs.Object) []string {
-					mpa, ok := o.(*snowplanev1alpha1.MaskingPolicyApplication)
-					if !ok || mpa.Spec.PolicyRef == nil {
-						return nil
-					}
-
-					return []string{mpa.Spec.PolicyRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", mpaIndexPolicyRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.MaskingPolicy{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(
-					c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.MaskingPolicyApplicationList{} },
-					mpaIndexPolicyRef,
-					"listing maskingpolicyapplications for maskingpolicy watch",
-				)),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.Watch(&snowplanev1alpha1.MaskingPolicyApplication{}, &snowplanev1alpha1.MaskingPolicyApplicationList{},
+			refresolver.On(&snowplanev1alpha1.MaskingPolicy{}, mpaIndexPolicyRef, func(o *snowplanev1alpha1.MaskingPolicyApplication) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.PolicyRef)
+			}),
+		),
 	}
 }
 

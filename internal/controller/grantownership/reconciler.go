@@ -7,10 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -145,49 +142,14 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(ctx, &snowplanev1alpha1.GrantOwnership{}, indexAccountRoleRef,
-				func(o sigs.Object) []string {
-					g, ok := o.(*snowplanev1alpha1.GrantOwnership)
-					if !ok || g.Spec.AccountRoleRef == nil {
-						return nil
-					}
-
-					return []string{g.Spec.AccountRoleRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", indexAccountRoleRef, err)
-			}
-
-			if err := mgr.GetFieldIndexer().IndexField(ctx, &snowplanev1alpha1.GrantOwnership{}, indexDatabaseRoleRef,
-				func(o sigs.Object) []string {
-					g, ok := o.(*snowplanev1alpha1.GrantOwnership)
-					if !ok || g.Spec.DatabaseRoleRef == nil {
-						return nil
-					}
-
-					return []string{g.Spec.DatabaseRoleRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for %s: %w", indexDatabaseRoleRef, err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.AccountRole{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.GrantOwnershipList{} },
-					indexAccountRoleRef, "listing grant ownerships for account role watch")),
-			)
-
-			bldr.Watches(
-				&snowplanev1alpha1.DatabaseRole{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c,
-					func() sigs.ObjectList { return &snowplanev1alpha1.GrantOwnershipList{} },
-					indexDatabaseRoleRef, "listing grant ownerships for database role watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.Watch(&snowplanev1alpha1.GrantOwnership{}, &snowplanev1alpha1.GrantOwnershipList{},
+			refresolver.On(&snowplanev1alpha1.AccountRole{}, indexAccountRoleRef, func(o *snowplanev1alpha1.GrantOwnership) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.AccountRoleRef)
+			}),
+			refresolver.On(&snowplanev1alpha1.DatabaseRole{}, indexDatabaseRoleRef, func(o *snowplanev1alpha1.GrantOwnership) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.DatabaseRoleRef)
+			}),
+		),
 	}
 }
 

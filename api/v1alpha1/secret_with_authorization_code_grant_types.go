@@ -55,10 +55,8 @@ type SecretWithAuthorizationCodeGrantSpec struct {
 	// +kubebuilder:validation:MaxLength=255
 	APIAuthentication string `json:"apiAuthentication"`
 
-	// OAuth refresh token string.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=255
-	OAuthRefreshToken string `json:"oauthRefreshToken"`
+	// OAuthRefreshTokenRef selects a nonempty UTF-8 value from a Secret in the same namespace.
+	OAuthRefreshTokenRef SecretKeyReference `json:"oauthRefreshTokenRef"`
 
 	// Timestamp when the OAuth refresh token expires (e.g. '2025-01-06 20:00:00').
 	// +kubebuilder:validation:MinLength=1
@@ -74,7 +72,9 @@ type SecretWithAuthorizationCodeGrantSpec struct {
 // SecretWithAuthorizationCodeGrantStatus defines the observed state of a Snowflake Secret
 // with OAuth2 authorization code grant flow.
 type SecretWithAuthorizationCodeGrantStatus struct {
-	CommonStatus `json:",inline"`
+	// CredentialVersion records the last applied Kubernetes Secret UID and resourceVersion.
+	CredentialVersion string `json:"credentialVersion,omitempty"`
+	CommonStatus      `json:",inline"`
 
 	// Observed database name (resolved from ref or spec).
 	// +optional

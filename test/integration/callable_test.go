@@ -22,9 +22,8 @@ import (
 func TestFunctionJava_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"fj-db", "FJ_DB", "fj-schema", "FJ_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -49,7 +48,7 @@ func TestFunctionJava_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.FunctionJava{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.FunctionJava{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -66,9 +65,8 @@ func TestFunctionJava_CreateLifecycle(t *testing.T) {
 func TestFunctionJavascript_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"fjs-db", "FJS_DB", "fjs-schema", "FJS_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -93,7 +91,7 @@ func TestFunctionJavascript_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.FunctionJavascript{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.FunctionJavascript{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -110,9 +108,8 @@ func TestFunctionJavascript_CreateLifecycle(t *testing.T) {
 func TestFunctionPython_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"fpy-db", "FPY_DB", "fpy-schema", "FPY_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -137,7 +134,7 @@ func TestFunctionPython_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.FunctionPython{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.FunctionPython{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -154,9 +151,8 @@ func TestFunctionPython_CreateLifecycle(t *testing.T) {
 func TestFunctionScala_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"fsc-db", "FSC_DB", "fsc-schema", "FSC_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -181,7 +177,7 @@ func TestFunctionScala_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.FunctionScala{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.FunctionScala{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -198,9 +194,8 @@ func TestFunctionScala_CreateLifecycle(t *testing.T) {
 func TestFunctionSQL_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"fsql-db", "FSQL_DB", "fsql-schema", "FSQL_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -225,7 +220,7 @@ func TestFunctionSQL_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.FunctionSQL{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.FunctionSQL{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -239,7 +234,6 @@ func TestFunctionSQL_CreateLifecycle(t *testing.T) {
 	}, defaultTimeout, defaultInterval, "FunctionSQL should become Ready")
 }
 
-
 // ---------------------------------------------------------------------------
 // Procedure tests
 // ---------------------------------------------------------------------------
@@ -247,9 +241,8 @@ func TestFunctionSQL_CreateLifecycle(t *testing.T) {
 func TestProcedureJava_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"pj-db", "PJ_DB", "pj-schema", "PJ_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -274,7 +267,7 @@ func TestProcedureJava_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ProcedureJava{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ProcedureJava{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -291,9 +284,8 @@ func TestProcedureJava_CreateLifecycle(t *testing.T) {
 func TestProcedureJavascript_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"pjs-db", "PJS_DB", "pjs-schema", "PJS_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -318,7 +310,7 @@ func TestProcedureJavascript_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ProcedureJavascript{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ProcedureJavascript{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -335,9 +327,8 @@ func TestProcedureJavascript_CreateLifecycle(t *testing.T) {
 func TestProcedurePython_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"ppy-db", "PPY_DB", "ppy-schema", "PPY_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -362,7 +353,7 @@ func TestProcedurePython_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ProcedurePython{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ProcedurePython{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -379,9 +370,8 @@ func TestProcedurePython_CreateLifecycle(t *testing.T) {
 func TestProcedureScala_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"psc-db", "PSC_DB", "psc-schema", "PSC_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -406,7 +396,7 @@ func TestProcedureScala_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ProcedureScala{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ProcedureScala{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -423,9 +413,8 @@ func TestProcedureScala_CreateLifecycle(t *testing.T) {
 func TestProcedureSQL_CreateLifecycle(t *testing.T) {
 	resetMocks()
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t,
+	setupReadyDatabaseAndSchema(t,
 		"psql-db", "PSQL_DB", "psql-schema", "PSQL_SCHEMA")
-	defer cleanupParents()
 
 	var created atomic.Bool
 
@@ -450,7 +439,7 @@ func TestProcedureSQL_CreateLifecycle(t *testing.T) {
 		if err := k8sClient.Get(ctx, key, &obj); err == nil {
 			_ = k8sClient.Delete(ctx, &obj)
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ProcedureSQL{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ProcedureSQL{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})

@@ -25,7 +25,7 @@ func TestBuildCreateSAML2IntegrationSQL(t *testing.T) {
 		}
 		got, err := buildCreateSAML2IntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SECURITY INTEGRATION IF NOT EXISTS "MY_SAML2_SSO"`)
+		assert.Contains(t, got, `CREATE SECURITY INTEGRATION "MY_SAML2_SSO"`)
 		assert.Contains(t, got, "TYPE = SAML2")
 		assert.Contains(t, got, "SAML2_ISSUER = 'https://idp.example.com'")
 		assert.Contains(t, got, "SAML2_SSO_URL = 'https://idp.example.com/saml/sso'")

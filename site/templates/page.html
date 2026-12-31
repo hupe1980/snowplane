@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="docs">
+  <nav class="sidenav" id="sidebar" aria-label="Documentation">
+    {% for group in ["Get started","Manage resources","Integrate","Operate","Develop"] %}
+      <div class="nav-group">{{ group }}</div>
+      {% for link in root.pages %}{% if link.extra.group == group %}
+      <a href="{{ link.permalink | safe }}" {% if link.path == page.path %}aria-current="page"{% elif page.extra.group == 'API reference' and link.slug=='api-reference' %}class="parent"{% endif %}>{{ link.title }}</a>
+      {% endif %}{% endfor %}
+    {% endfor %}
+  </nav>
+  <main id="main">
+    <div class="crumb"><a href="{{ get_url(path='@/guides.md') | safe }}">Docs</a> <span>/</span>
+      {% if page.extra.group == "API reference" %}<a href="{{ get_url(path='@/api-reference.md') | safe }}">API reference</a>{% else %}{{ page.extra.group }}{% endif %}
+    </div>
+    <article>
+      <h1>{{ page.title }}</h1>
+      {{ page.content | safe }}
+      {% if page.slug == "api-reference" %}
+        {% set resources = get_section(path="reference/_index.md") %}
+        <label class="filter">{% include "search.html" %}<input id="filter" type="search" placeholder="Filter {{ resources.pages | length }} resources" aria-label="Filter resources"></label>
+        <div class="resource-list">{% for api in resources.pages %}<a href="{{ api.permalink | safe }}">{{ api.title }}{% include "arrow.html" %}</a>{% endfor %}</div>
+        <p id="no-match" hidden>No resources match that name.</p>
+      {% endif %}
+    </article>
+    <div class="doc-end">
+    {% if page.extra.group != "API reference" %}<a href="{{ config.extra.repo | safe }}/edit/main/site/content/{{ page.relative_path | safe }}">Edit this page ↗</a>{% else %}<a href="{{ get_url(path='@/api-reference.md') | safe }}">← All resources</a>{% endif %}
+    <a href="#main">Back to top ↑</a>
+    </div>
+    {% if page.higher and page.extra.group != "API reference" %}<a class="next" href="{{ page.higher.permalink | safe }}">Next · {{ page.higher.title }} {% include "arrow.html" %}</a>{% endif %}
+  </main>
+  <aside class="onpage">
+    {% if page.slug == "api-reference" %}
+    <div class="nav-group">Common resources</div>
+    {% for kind in ["ProviderConfig","Database","Schema","Table","Warehouse","AccountRole","FieldExport"] %}
+      {% set slug = kind | lower %}<a href="{{ get_url(path='@/reference/' ~ slug ~ '.md') | safe }}">{{ kind }}</a>
+    {% endfor %}
+    {% elif page.toc %}<div class="nav-group">On this page</div>
+    {% for h in page.toc %}<a href="#{{ h.id }}">{{ h.title }}</a>{% endfor %}{% endif %}
+  </aside>
+</div>
+{% endblock main %}

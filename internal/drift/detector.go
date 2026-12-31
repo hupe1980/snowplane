@@ -100,7 +100,7 @@ func (r *Result) ImmutableDiffs() []FieldChange {
 	return diffs
 }
 
-// ImmutableSummary returns a human-readable summary of immutable field violations.
+// ImmutableSummary lists immutable fields without exposing their values in events.
 func (r *Result) ImmutableSummary() string {
 	immutable := r.ImmutableDiffs()
 	if len(immutable) == 0 {
@@ -109,10 +109,10 @@ func (r *Result) ImmutableSummary() string {
 
 	parts := make([]string, 0, len(immutable))
 	for _, c := range immutable {
-		parts = append(parts, fmt.Sprintf("%s: expected %q, found %q", c.Field, c.Desired, c.Actual))
+		parts = append(parts, c.Field)
 	}
 
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, ", ")
 }
 
 // Detector is a builder for constructing a drift detection pass.

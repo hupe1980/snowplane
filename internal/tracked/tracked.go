@@ -77,7 +77,7 @@ func ComputeUnset(spec any, previouslyTracked []string) []string {
 
 func computeTrackedValue(v reflect.Value, out *[]string) {
 	// Dereference pointers.
-	for v.Kind() == reflect.Ptr {
+	for v.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			return
 		}
@@ -105,7 +105,7 @@ func computeTrackedValue(v reflect.Value, out *[]string) {
 
 			// Also recurse into non-nil struct-pointer fields without a tag —
 			// they might contain tagged sub-fields (union types like Email/Queue/Webhook).
-			if field.Type.Kind() == reflect.Ptr && !fv.IsNil() {
+			if field.Type.Kind() == reflect.Pointer && !fv.IsNil() {
 				elem := fv.Elem()
 				if elem.Kind() == reflect.Struct {
 					computeTrackedValue(elem, out)
@@ -123,7 +123,7 @@ func computeTrackedValue(v reflect.Value, out *[]string) {
 		}
 
 		switch fv.Kind() { //nolint:exhaustive // Only pointer, slice, map need special handling.
-		case reflect.Ptr:
+		case reflect.Pointer:
 			if !fv.IsNil() {
 				// If the pointed-to value is a struct, recurse into it AND track the field.
 				if fv.Elem().Kind() == reflect.Struct {
@@ -193,7 +193,7 @@ func parseTag(tag string) (string, tagOpts) {
 // all param names tagged with "nounset" or "always,nounset". Walking the type
 // ensures nounset names are found even when nested union structs are nil.
 func collectNounsetType(t reflect.Type, out map[string]struct{}) {
-	for t.Kind() == reflect.Ptr {
+	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 
@@ -208,7 +208,7 @@ func collectNounsetType(t reflect.Type, out map[string]struct{}) {
 		if tag == "" || tag == "-" {
 			// Recurse into embedded structs and pointer-to-struct fields.
 			ft := field.Type
-			for ft.Kind() == reflect.Ptr {
+			for ft.Kind() == reflect.Pointer {
 				ft = ft.Elem()
 			}
 
@@ -226,7 +226,7 @@ func collectNounsetType(t reflect.Type, out map[string]struct{}) {
 
 		// Recurse into struct-pointer fields that may contain tagged sub-fields.
 		ft := field.Type
-		for ft.Kind() == reflect.Ptr {
+		for ft.Kind() == reflect.Pointer {
 			ft = ft.Elem()
 		}
 

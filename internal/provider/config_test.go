@@ -106,7 +106,7 @@ func TestComputeHash_PassphraseAffectsHash(t *testing.T) {
 
 	cfg1 := snowflake.Config{Account: "a", PrivateKey: []byte("k")}
 	cfg2 := snowflake.Config{Account: "a", PrivateKey: []byte("k"), Passphrase: []byte("pp")}
-	assert.NotEqual(t, ComputeHash(cfg1), ComputeHash(cfg2))
+	assert.NotEqual(t, ComputeHash(cfg1, "", nil), ComputeHash(cfg2, "", nil))
 }
 
 func TestBuildSnowflakeConfig_MissingKey(t *testing.T) {
@@ -176,22 +176,18 @@ func TestBuildSnowflakeConfig_WorkloadIdentity_DefaultOIDC(t *testing.T) {
 	assert.Equal(t, "OIDC", cfg.WorkloadIdentityProvider)
 }
 
-func TestBuildSnowflakeConfig_WorkloadIdentity_AWS(t *testing.T) {
+func TestBuildSnowflakeConfig_CloudIdentity(t *testing.T) {
 	t.Parallel()
-
-	pc := newPC()
-	pc.Spec.AuthenticationType = snowplanev1alpha1.AuthenticationTypeWorkloadIdentity
-	pc.Spec.Credentials = snowplanev1alpha1.ProviderCredentials{}
-	pc.Spec.WorkloadIdentity = &snowplanev1alpha1.WorkloadIdentitySpec{
-		Provider: snowplanev1alpha1.WIFProviderAWS,
+	for _, name := range []snowplanev1alpha1.WorkloadIdentityProvider{"AWS", "GCP", "Azure"} {
+		pc := newPC()
+		pc.Spec.AuthenticationType = snowplanev1alpha1.AuthenticationTypeWorkloadIdentity
+		pc.Spec.Credentials = snowplanev1alpha1.ProviderCredentials{}
+		pc.Spec.WorkloadIdentity = &snowplanev1alpha1.WorkloadIdentitySpec{Provider: name}
+		cfg, err := BuildSnowflakeConfig(pc, nil)
+		require.NoError(t, err)
+		assert.Equal(t, string(name), cfg.WorkloadIdentityProvider)
+		assert.Empty(t, cfg.TokenFilePath)
 	}
-
-	// AWS provider uses IAM credentials and doesn't need a token file,
-	// but BuildSnowflakeConfig still validates the default OIDC path.
-	// For AWS, the path validation is skipped (only validated for OIDC).
-	cfg, err := BuildSnowflakeConfig(pc, nil)
-	require.NoError(t, err)
-	assert.Equal(t, "AWS", cfg.WorkloadIdentityProvider)
 }
 
 func TestBuildSnowflakeConfig_WorkloadIdentity_MissingSpec(t *testing.T) {
@@ -226,8 +222,8 @@ func TestComputeHash_Deterministic(t *testing.T) {
 	t.Parallel()
 
 	cfg := snowflake.Config{Account: "a", User: "u", Password: []byte("p")}
-	assert.Equal(t, ComputeHash(cfg), ComputeHash(cfg))
-	assert.Len(t, ComputeHash(cfg), 64) // SHA-256 hex
+	assert.Equal(t, ComputeHash(cfg, "", nil), ComputeHash(cfg, "", nil))
+	assert.Len(t, ComputeHash(cfg, "", nil), 64) // SHA-256 hex
 }
 
 func TestComputeHash_DifferentConfigs(t *testing.T) {
@@ -235,7 +231,7 @@ func TestComputeHash_DifferentConfigs(t *testing.T) {
 
 	c1 := snowflake.Config{Account: "a"}
 	c2 := snowflake.Config{Account: "b"}
-	assert.NotEqual(t, ComputeHash(c1), ComputeHash(c2))
+	assert.NotEqual(t, ComputeHash(c1, "", nil), ComputeHash(c2, "", nil))
 }
 
 func TestComputeHash_SeparatorPreventsCollision(t *testing.T) {
@@ -243,7 +239,7 @@ func TestComputeHash_SeparatorPreventsCollision(t *testing.T) {
 
 	c1 := snowflake.Config{Account: "ab", User: "cd"}
 	c2 := snowflake.Config{Account: "abc", User: "d"}
-	assert.NotEqual(t, ComputeHash(c1), ComputeHash(c2))
+	assert.NotEqual(t, ComputeHash(c1, "", nil), ComputeHash(c2, "", nil))
 }
 
 func TestComputeHash_WIFUsesPathNotToken(t *testing.T) {
@@ -253,11 +249,11 @@ func TestComputeHash_WIFUsesPathNotToken(t *testing.T) {
 	// regardless of actual token content (which changes on every kubelet refresh).
 	c1 := snowflake.Config{Account: "a", TokenFilePath: "/var/run/secrets/snowflake/token", WorkloadIdentityProvider: "OIDC"}
 	c2 := snowflake.Config{Account: "a", TokenFilePath: "/var/run/secrets/snowflake/token", WorkloadIdentityProvider: "OIDC"}
-	assert.Equal(t, ComputeHash(c1), ComputeHash(c2))
+	assert.Equal(t, ComputeHash(c1, "", nil), ComputeHash(c2, "", nil))
 
 	// Different token paths should produce different hashes.
 	c3 := snowflake.Config{Account: "a", TokenFilePath: "/var/run/secrets/other/token", WorkloadIdentityProvider: "OIDC"}
-	assert.NotEqual(t, ComputeHash(c1), ComputeHash(c3))
+	assert.NotEqual(t, ComputeHash(c1, "", nil), ComputeHash(c3, "", nil))
 }
 
 func TestValidateTokenFilePath_Allowed(t *testing.T) {

@@ -22,7 +22,7 @@ func TestBuildCreateWebhookNotificationIntegrationSQL(t *testing.T) {
 		}
 		got, err := buildCreateWebhookNotificationIntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE NOTIFICATION INTEGRATION IF NOT EXISTS "MY_WEBHOOK_INT"`)
+		assert.Contains(t, got, `CREATE NOTIFICATION INTEGRATION "MY_WEBHOOK_INT"`)
 		assert.Contains(t, got, "TYPE = WEBHOOK")
 		assert.Contains(t, got, "WEBHOOK_URL = 'https://hooks.example.com/endpoint'")
 	})

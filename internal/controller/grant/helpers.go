@@ -571,120 +571,36 @@ func hasDBRoleOnRefs(on *snowplanev1alpha1.GrantPrivilegesToDatabaseRoleOn) bool
 // Watch / index helpers
 // ---------------------------------------------------------------------------
 
-// extractDatabaseRefsFromOn collects all Database ref names from a GrantOn, deduped.
-func extractDatabaseRefsFromOn(on *snowplanev1alpha1.GrantOn) []string {
-	var refs []string
-
-	if s := on.Schema; s != nil {
-		if ref := s.AllInDatabaseRef; ref != nil {
-			refs = append(refs, ref.Name)
-		}
-
-		if ref := s.FutureInDatabaseRef; ref != nil {
-			refs = append(refs, ref.Name)
-		}
+// Grant scopes are shared by account and database roles. Deduplicate after
+// resolving namespaces so identically named parents stay distinct.
+func extractDatabaseRefs(ns string, s *snowplanev1alpha1.GrantOnSchema, so *snowplanev1alpha1.GrantOnSchemaObject) []string {
+	var refs []*snowplanev1alpha1.ObjectReference
+	if s != nil {
+		refs = append(refs, s.AllInDatabaseRef, s.FutureInDatabaseRef)
 	}
-
-	if so := on.SchemaObject; so != nil {
-		if bulk := so.All; bulk != nil {
-			if ref := bulk.InDatabaseRef; ref != nil {
-				refs = append(refs, ref.Name)
-			}
-		}
-
-		if bulk := so.Future; bulk != nil {
-			if ref := bulk.InDatabaseRef; ref != nil {
-				refs = append(refs, ref.Name)
+	if so != nil {
+		for _, bulk := range []*snowplanev1alpha1.GrantOnBulk{so.All, so.Future} {
+			if bulk != nil {
+				refs = append(refs, bulk.InDatabaseRef)
 			}
 		}
 	}
-
-	return dedupStrings(refs)
+	return dedupStrings(refresolver.ReferenceKeys(ns, refs...))
 }
 
-// extractSchemaRefsFromOn collects all Schema ref names from a GrantOn, deduped.
-func extractSchemaRefsFromOn(on *snowplanev1alpha1.GrantOn) []string {
-	var refs []string
-
-	if s := on.Schema; s != nil {
-		if ref := s.SchemaRef; ref != nil {
-			refs = append(refs, ref.Name)
-		}
+func extractSchemaRefs(ns string, s *snowplanev1alpha1.GrantOnSchema, so *snowplanev1alpha1.GrantOnSchemaObject) []string {
+	var refs []*snowplanev1alpha1.ObjectReference
+	if s != nil {
+		refs = append(refs, s.SchemaRef)
 	}
-
-	if so := on.SchemaObject; so != nil {
-		if bulk := so.All; bulk != nil {
-			if ref := bulk.InSchemaRef; ref != nil {
-				refs = append(refs, ref.Name)
-			}
-		}
-
-		if bulk := so.Future; bulk != nil {
-			if ref := bulk.InSchemaRef; ref != nil {
-				refs = append(refs, ref.Name)
+	if so != nil {
+		for _, bulk := range []*snowplanev1alpha1.GrantOnBulk{so.All, so.Future} {
+			if bulk != nil {
+				refs = append(refs, bulk.InSchemaRef)
 			}
 		}
 	}
-
-	return dedupStrings(refs)
-}
-
-// extractDatabaseRefsFromDBRoleOn collects all Database ref names from a GrantPrivilegesToDatabaseRoleOn, deduped.
-func extractDatabaseRefsFromDBRoleOn(on *snowplanev1alpha1.GrantPrivilegesToDatabaseRoleOn) []string {
-	var refs []string
-
-	if s := on.Schema; s != nil {
-		if ref := s.AllInDatabaseRef; ref != nil {
-			refs = append(refs, ref.Name)
-		}
-
-		if ref := s.FutureInDatabaseRef; ref != nil {
-			refs = append(refs, ref.Name)
-		}
-	}
-
-	if so := on.SchemaObject; so != nil {
-		if bulk := so.All; bulk != nil {
-			if ref := bulk.InDatabaseRef; ref != nil {
-				refs = append(refs, ref.Name)
-			}
-		}
-
-		if bulk := so.Future; bulk != nil {
-			if ref := bulk.InDatabaseRef; ref != nil {
-				refs = append(refs, ref.Name)
-			}
-		}
-	}
-
-	return dedupStrings(refs)
-}
-
-// extractSchemaRefsFromDBRoleOn collects all Schema ref names from a GrantPrivilegesToDatabaseRoleOn, deduped.
-func extractSchemaRefsFromDBRoleOn(on *snowplanev1alpha1.GrantPrivilegesToDatabaseRoleOn) []string {
-	var refs []string
-
-	if s := on.Schema; s != nil {
-		if ref := s.SchemaRef; ref != nil {
-			refs = append(refs, ref.Name)
-		}
-	}
-
-	if so := on.SchemaObject; so != nil {
-		if bulk := so.All; bulk != nil {
-			if ref := bulk.InSchemaRef; ref != nil {
-				refs = append(refs, ref.Name)
-			}
-		}
-
-		if bulk := so.Future; bulk != nil {
-			if ref := bulk.InSchemaRef; ref != nil {
-				refs = append(refs, ref.Name)
-			}
-		}
-	}
-
-	return dedupStrings(refs)
+	return dedupStrings(refresolver.ReferenceKeys(ns, refs...))
 }
 
 // hasOnRefs checks if the GrantOn hierarchy contains any unresolved refs.

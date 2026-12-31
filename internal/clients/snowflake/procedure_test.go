@@ -75,7 +75,7 @@ func TestBuildCreateProcedureSQL(t *testing.T) {
 		got, err := buildCreateProcedureSQL(opts)
 		require.NoError(t, err)
 		assert.Equal(t,
-			`CREATE PROCEDURE IF NOT EXISTS "DB"."SCH"."MY_PROC"() RETURNS NUMBER LANGUAGE SQL AS $$BEGIN RETURN 1; END$$`,
+			`CREATE PROCEDURE "DB"."SCH"."MY_PROC"() RETURNS NUMBER LANGUAGE SQL AS $$BEGIN RETURN 1; END$$`,
 			got)
 	})
 

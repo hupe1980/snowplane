@@ -89,7 +89,7 @@ func newTestSecondaryDatabase(name, namespace string) *snowplanev1alpha1.Seconda
 		},
 		Spec: snowplanev1alpha1.SecondaryDatabaseSpec{
 			CommonSpec: snowplanev1alpha1.CommonSpec{
-				DeletionPolicy: snowplanev1alpha1.DeletionPolicyDelete,
+				DeletionPolicy: snowplanev1alpha1.DeletionPolicyOrphan,
 				ProviderRef:    snowplanev1alpha1.ProviderReference{Name: "default-pc"},
 			},
 			Name:        "MY_REPLICA_DB",
@@ -257,6 +257,7 @@ func TestReconcile_Alter(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myobj", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -296,6 +297,7 @@ func TestReconcile_RefreshAlwaysCalled(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myobj", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -306,36 +308,6 @@ func TestReconcile_RefreshAlwaysCalled(t *testing.T) {
 // --------------------------------------------------------------------------
 // Tests: Delete
 // --------------------------------------------------------------------------
-
-func TestReconcile_Delete(t *testing.T) {
-	t.Parallel()
-
-	now := metav1.Now()
-	obj := newTestSecondaryDatabase("myobj", "default")
-	obj.DeletionTimestamp = &now
-	obj.Finalizers = []string{finalizerName}
-
-	dropCalled := false
-
-	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
-			dropCalled = true
-			assert.Equal(t, "MY_REPLICA_DB", name.Name())
-			return nil
-		},
-	}
-
-	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
-
-	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myobj", "default"))
-	require.NoError(t, err)
-	assert.Equal(t, ctrl.Result{}, result)
-	assert.True(t, dropCalled)
-
-	got := &snowplanev1alpha1.SecondaryDatabase{}
-	err = r.Client.Get(context.Background(), types.NamespacedName{Name: "myobj", Namespace: "default"}, got)
-	assert.True(t, apierrors.IsNotFound(err))
-}
 
 // --------------------------------------------------------------------------
 // Tests: Validate immutable fields
@@ -650,4 +622,30 @@ func TestSecondaryDatabaseAlterOpts_AlwaysHasChanges(t *testing.T) {
 		},
 	}
 	assert.True(t, opts.HasChanges(), "wrapper should always report HasChanges=true for refresh")
+}
+
+func TestParentRetention(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		obj := newTestSecondaryDatabase("parent", "default")
+		obj.Finalizers = []string{finalizerName}
+		obj.Spec.DeletionPolicy = snowplanev1alpha1.DeletionPolicyDelete
+		if force {
+			obj.Annotations = map[string]string{snowplanev1alpha1.AnnotationForceDestroy: "true"}
+		}
+		now := metav1.Now()
+		obj.DeletionTimestamp = &now
+		r := newTestReconciler(&mockService{}, obj)
+		testutil.BindManaged(t, r.Client, obj, r.Adapter)
+		req := testutil.ReconcileReq("parent", "default")
+		_, err := r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		require.NoError(t, r.Client.Get(t.Context(), req.NamespacedName, obj))
+		require.Contains(t, obj.Finalizers, finalizerName)
+		require.Equal(t, "ParentRetentionRequired", conditions.Get(obj, snowplanev1alpha1.TypeReady).Reason)
+		obj.Spec.DeletionPolicy = snowplanev1alpha1.DeletionPolicyOrphan
+		require.NoError(t, r.Client.Update(t.Context(), obj))
+		_, err = r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		require.True(t, apierrors.IsNotFound(r.Client.Get(t.Context(), req.NamespacedName, obj)))
+	}
 }

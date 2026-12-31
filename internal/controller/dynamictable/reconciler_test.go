@@ -207,6 +207,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, dt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, dt, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydt", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -221,6 +222,7 @@ func TestReconcile_UpdateComment(t *testing.T) {
 
 	dt := newTestDynamicTable("mydt", "default")
 	dt.Finalizers = []string{finalizerName}
+	dt.Spec.ManagementPolicies.CreateOrAlter = testutil.Ptr(true)
 	dt.Status.ObservedGeneration = 1
 	dt.Generation = 2
 	dt.Spec.Comment = testutil.Ptr("new comment")
@@ -245,11 +247,12 @@ func TestReconcile_UpdateComment(t *testing.T) {
 
 	r := newTestReconciler(mock, dt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, dt, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydt", "default"))
 	require.NoError(t, err)
 
-	// With SupportsCoA=true, updates use CREATE OR ALTER (Create path).
-	assert.NotNil(t, capturedCreateOpts.Comment)
+	assert.True(t, capturedCreateOpts.UseCreateOrAlter)
+	require.NotNil(t, capturedCreateOpts.Comment)
 	assert.Equal(t, "new comment", *capturedCreateOpts.Comment)
 }
 
@@ -271,7 +274,9 @@ func TestReconcile_Delete(t *testing.T) {
 	var dropCalled bool
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.DynamicTableObservation, error) {
+			return &snowflake.DynamicTableObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.SchemaObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "MY_DT", name.Name())
 			return nil
@@ -280,6 +285,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, dt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, dt, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydt", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -312,6 +318,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, dt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, dt, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mydt", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -383,4 +390,39 @@ func TestReconcile_EventEmission_Create(t *testing.T) {
 	require.Len(t, events, 1)
 	assert.Contains(t, events[0], "Normal")
 	assert.Contains(t, events[0], "Creating")
+}
+
+func TestQueryUpdateRequiresDefinitionAndStopsAfterSuccess(t *testing.T) {
+	t.Parallel()
+	dt := newTestDynamicTable("dt", "default")
+	dt.Status.WarehouseName = "MY_WH"
+	dt.Status.DatabaseName = "MY_DB"
+	dt.Status.SchemaName = "MY_SCHEMA"
+	dt.Spec.DataRetentionTimeInDays = testutil.Ptr(int32(2))
+	id := snowflake.NewSchemaObjectIdentifier("MY_DB", "MY_SCHEMA", "MY_DT")
+	adapter := newAdapter(nil, nil, nil)
+	obs := &reconciler.Observation[*snowflake.DynamicTableObservation]{Exists: true, Detail: successfulObservation()}
+	obs.Detail.ShowOutput.Text = "CREATE DYNAMIC TABLE MY_DT TARGET_LAG = '1 minute' WAREHOUSE = MY_WH AS SELECT * FROM src"
+	adapter.PostCreate(dt)
+	require.NotEmpty(t, dt.Status.QueryHash)
+	var err error
+	dt.Status.LastAppliedSpecHash, err = dt.ComputeSpecHash()
+	require.NoError(t, err)
+	opts, err := adapter.BuildAlterOptions(t.Context(), dt, id, obs)
+	require.NoError(t, err)
+	require.False(t, opts.HasChanges())
+	assert.False(t, detectDrift(dt, obs.Detail).HasDrift)
+	dt.Spec.DataRetentionTimeInDays = nil
+	dt.Spec.Query = "SELECT id FROM src"
+	_, err = adapter.BuildAlterOptions(t.Context(), dt, id, obs)
+	require.ErrorContains(t, err, "createOrAlter")
+	dt.Spec.ManagementPolicies.CreateOrAlter = testutil.Ptr(true)
+	opts, err = adapter.BuildAlterOptions(t.Context(), dt, id, obs)
+	require.NoError(t, err)
+	require.True(t, opts.HasChanges())
+	assert.True(t, buildCreateOptions(dt, id).UseCreateOrAlter)
+	adapter.PostUpdate(dt, true, opts)
+	opts, err = adapter.BuildAlterOptions(t.Context(), dt, id, obs)
+	require.NoError(t, err)
+	assert.False(t, opts.HasChanges())
 }

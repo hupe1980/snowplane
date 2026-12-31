@@ -26,7 +26,7 @@ type CreateAuthenticationPolicyOptions struct {
 	Name SchemaObjectIdentifier
 
 	// UseCreateOrAlter emits CREATE OR ALTER AUTHENTICATION POLICY instead of
-	// CREATE AUTHENTICATION POLICY IF NOT EXISTS.
+	// CREATE AUTHENTICATION POLICY.
 	UseCreateOrAlter bool
 
 	AuthenticationMethods []string
@@ -279,7 +279,7 @@ func (c *AuthenticationPolicyClient) ShowByID(ctx context.Context, name SchemaOb
 	}
 	defer closeRows(rows)
 
-	return scanAuthenticationPolicyShowOutput(rows, name.Name())
+	return scanAuthenticationPolicyShowOutput(rows, name)
 }
 
 // Describe runs DESCRIBE AUTHENTICATION POLICY and returns key-value pairs of properties.
@@ -327,8 +327,8 @@ func (c *AuthenticationPolicyClient) Observe(ctx context.Context, name SchemaObj
 }
 
 // scanAuthenticationPolicyShowOutput scans SHOW AUTHENTICATION POLICIES results for a matching row.
-func scanAuthenticationPolicyShowOutput(rows *sql.Rows, name string) (*v1alpha1.AuthenticationPolicyShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.AuthenticationPolicyShowOutput, error) {
+func scanAuthenticationPolicyShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.AuthenticationPolicyShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.AuthenticationPolicyShowOutput, error) {
 		return &v1alpha1.AuthenticationPolicyShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

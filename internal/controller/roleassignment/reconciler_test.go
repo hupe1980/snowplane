@@ -3,7 +3,6 @@ package roleassignment
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -206,7 +205,7 @@ func TestARA_AddsFinalizer(t *testing.T) {
 	r := araReconciler(&mockService{}, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("my-ara", "default"))
 	require.NoError(t, err)
-	assert.Equal(t, time.Second, result.RequeueAfter)
+	assert.Zero(t, result)
 	got := &snowplanev1alpha1.AccountRoleAssignment{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "my-ara", Namespace: "default"}, got))
 	assert.Contains(t, got.Finalizers, accountRoleAssignmentFinalizer)
@@ -312,6 +311,7 @@ func TestARA_Revoke(t *testing.T) {
 		},
 	}
 	r := araReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("my-ara", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, "ANALYST", captured.RoleName)

@@ -317,7 +317,7 @@ func (c *ExternalTableClient) ShowByID(ctx context.Context, name SchemaObjectIde
 	}
 	defer closeRows(rows)
 
-	return scanExternalTableShowOutput(rows, name.Name())
+	return scanExternalTableShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into an ExternalTableObservation.
@@ -338,8 +338,8 @@ func (c *ExternalTableClient) Observe(ctx context.Context, name SchemaObjectIden
 }
 
 // scanExternalTableShowOutput scans SHOW EXTERNAL TABLES results for a matching row.
-func scanExternalTableShowOutput(rows *sql.Rows, name string) (*v1alpha1.ExternalTableShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ExternalTableShowOutput, error) {
+func scanExternalTableShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.ExternalTableShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ExternalTableShowOutput, error) {
 		return &v1alpha1.ExternalTableShowOutput{
 			CreatedOn:           m["created_on"],
 			Name:                m["name"],

@@ -4,14 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
@@ -27,9 +22,8 @@ const (
 
 // Field index keys for DatabaseRoleAssignment cross-resource watches.
 const (
-	draIndexDatabaseRoleRef   = ".dra.refs.databaseRoleRef.name"
-	draIndexToRoleRef         = ".dra.refs.toRoleRef.name"
-	draIndexToDatabaseRoleRef = ".dra.refs.toDatabaseRoleRef.name"
+	draIndexDatabaseRoleRef = ".dra.refs.databaseRoleRef.name"
+	draIndexToRoleRef       = ".dra.refs.toRoleRef.name"
 )
 
 // databaseRoleAssignmentAdapter implements reconciler.ResourceAdapter for DatabaseRoleAssignment.
@@ -123,117 +117,14 @@ func (a *databaseRoleAssignmentAdapter) BuildIdentifier(obj *snowplanev1alpha1.D
 
 // SetupWatches configures field indexers and cross-resource watches.
 func (a *databaseRoleAssignmentAdapter) SetupWatches() reconciler.SetupWatchesFunc {
-	return func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-		obj := &snowplanev1alpha1.DatabaseRoleAssignment{}
-
-		// DatabaseRoleRef indexer + watch.
-		if err := mgr.GetFieldIndexer().IndexField(ctx, obj, draIndexDatabaseRoleRef,
-			func(o sigs.Object) []string {
-				g, ok := o.(*snowplanev1alpha1.DatabaseRoleAssignment)
-				if !ok {
-					return nil
-				}
-				if ref := g.Spec.DatabaseRoleRef; ref != nil {
-					return []string{ref.Name}
-				}
-				return nil
-			},
-		); err != nil {
-			return fmt.Errorf("creating field indexer for %s: %w", draIndexDatabaseRoleRef, err)
-		}
-
-		// ToDatabaseRoleRef indexer (must be registered before the combined DatabaseRole watch).
-		if err := mgr.GetFieldIndexer().IndexField(ctx, obj, draIndexToDatabaseRoleRef,
-			func(o sigs.Object) []string {
-				g, ok := o.(*snowplanev1alpha1.DatabaseRoleAssignment)
-				if !ok {
-					return nil
-				}
-				if ref := g.Spec.ToDatabaseRoleRef; ref != nil {
-					return []string{ref.Name}
-				}
-				return nil
-			},
-		); err != nil {
-			return fmt.Errorf("creating field indexer for %s: %w", draIndexToDatabaseRoleRef, err)
-		}
-
-		// Single DatabaseRole watch that queries BOTH DatabaseRoleRef and ToDatabaseRoleRef indexes.
-		bldr.Watches(
-			&snowplanev1alpha1.DatabaseRole{},
-			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj sigs.Object) []reconcile.Request {
-				return a.listByIndexes(ctx, obj, draIndexDatabaseRoleRef, draIndexToDatabaseRoleRef)
-			}),
-		)
-
-		// ToRoleRef indexer + watch.
-		if err := mgr.GetFieldIndexer().IndexField(ctx, obj, draIndexToRoleRef,
-			func(o sigs.Object) []string {
-				g, ok := o.(*snowplanev1alpha1.DatabaseRoleAssignment)
-				if !ok {
-					return nil
-				}
-				if ref := g.Spec.ToRoleRef; ref != nil {
-					return []string{ref.Name}
-				}
-				return nil
-			},
-		); err != nil {
-			return fmt.Errorf("creating field indexer for %s: %w", draIndexToRoleRef, err)
-		}
-
-		bldr.Watches(
-			&snowplanev1alpha1.AccountRole{},
-			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj sigs.Object) []reconcile.Request {
-				return a.listByIndex(ctx, obj, draIndexToRoleRef)
-			}),
-		)
-
-		return nil
-	}
-}
-
-func (a *databaseRoleAssignmentAdapter) listByIndex(ctx context.Context, obj sigs.Object, indexKey string) []reconcile.Request {
-	logger := log.FromContext(ctx)
-
-	list := &snowplanev1alpha1.DatabaseRoleAssignmentList{}
-	if err := a.client.List(ctx, list,
-		sigs.InNamespace(obj.GetNamespace()),
-		sigs.MatchingFields{indexKey: obj.GetName()},
-	); err != nil {
-		logger.Error(err, "listing databaseroleassignments for watch", "indexKey", indexKey)
-		return nil
-	}
-
-	requests := make([]reconcile.Request, 0, len(list.Items))
-	for i := range list.Items {
-		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{
-				Namespace: list.Items[i].Namespace,
-				Name:      list.Items[i].Name,
-			},
-		})
-	}
-
-	return requests
-}
-
-// listByIndexes queries multiple field indexes for the same object and merges
-// the results, deduplicating by NamespacedName.
-func (a *databaseRoleAssignmentAdapter) listByIndexes(ctx context.Context, obj sigs.Object, indexKeys ...string) []reconcile.Request {
-	seen := make(map[types.NamespacedName]struct{})
-	var merged []reconcile.Request
-
-	for _, key := range indexKeys {
-		for _, req := range a.listByIndex(ctx, obj, key) {
-			if _, ok := seen[req.NamespacedName]; !ok {
-				seen[req.NamespacedName] = struct{}{}
-				merged = append(merged, req)
-			}
-		}
-	}
-
-	return merged
+	return refresolver.Watch(&snowplanev1alpha1.DatabaseRoleAssignment{}, &snowplanev1alpha1.DatabaseRoleAssignmentList{},
+		refresolver.On(&snowplanev1alpha1.DatabaseRole{}, draIndexDatabaseRoleRef, func(o *snowplanev1alpha1.DatabaseRoleAssignment) []string {
+			return refresolver.ReferenceKeys(o.Namespace, o.Spec.DatabaseRoleRef, o.Spec.ToDatabaseRoleRef)
+		}),
+		refresolver.On(&snowplanev1alpha1.AccountRole{}, draIndexToRoleRef, func(o *snowplanev1alpha1.DatabaseRoleAssignment) []string {
+			return refresolver.ReferenceKeys(o.Namespace, o.Spec.ToRoleRef)
+		}),
+	)
 }
 
 // Observe queries Snowflake for the current state.

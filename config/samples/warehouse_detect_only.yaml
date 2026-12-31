@@ -1,13 +1,15 @@
+# Spec changes can still update the warehouse. Use observeOnly for read-only access.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: Warehouse
 metadata:
   name: detect-only-wh
-  namespace: default
-  annotations:
-    snowplane.hupe1980.github.io/drift-policy: detect-only
+  namespace: snowplane-system
 spec:
+  managementPolicies:
+    driftPolicy: detect-only
+  deletionPolicy: Orphan
   providerRef:
-    name: default-provider
+    name: default
   name: MONITORED_WH
   warehouseSize: MEDIUM
   autoSuspend: 300

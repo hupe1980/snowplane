@@ -38,10 +38,11 @@ spec:
       # Time Travel retention period in days (0–90).
       retentionDays: integer | default=1
       # ProviderConfig to use for Snowflake connectivity ({name: <cr-name>}).
-      providerRef: object
+      providerRef:
+        name: string | required=true
     status:
-      databaseReady: ${database.status.conditions[?(@.type=="Ready")].status}
-      warehouseReady: ${warehouse.status.conditions[?(@.type=="Ready")].status}
+      databaseReady: ${database.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
+      warehouseReady: ${warehouse.status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')}
       roleName: ${role.spec.name}
 
   resources:
@@ -67,7 +68,7 @@ spec:
           name: ${schema.spec.name}-${schema.spec.environment}-schema
         spec:
           providerRef: ${schema.spec.providerRef}
-          name: PUBLIC
+          name: PROJECT_DATA
           databaseRef:
             name: ${database.metadata.name}
           dataRetentionTimeInDays: ${schema.spec.retentionDays}
@@ -111,7 +112,7 @@ spec:
           privilege: USAGE
           accountRoleRef:
             name: ${role.metadata.name}
-          on:
+          "on":
             accountObject:
               objectType: DATABASE
               objectName: ${database.status.fullyQualifiedName}

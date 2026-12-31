@@ -1,0 +1,22 @@
+# Inspect an existing deployment. Replace the sample commit and settings
+# with the evidence expected for your project. This resource cannot deploy it.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: DBTProject
+metadata:
+  name: orders
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  deletionPolicy: Orphan
+  managementPolicies:
+    observeOnly: true
+  name: ORDERS
+  databaseName: MY_DATABASE
+  schemaName: MY_SCHEMA
+  repositoryRef:
+    name: gitrepository-sample
+  commit: "0123456789abcdef0123456789abcdef01234567"
+  projectDirectory: orders
+  runtime: "1.12.3"
+  target: test

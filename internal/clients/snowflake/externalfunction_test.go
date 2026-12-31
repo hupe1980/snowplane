@@ -130,7 +130,7 @@ func TestBuildShowExternalFunctionByIDSQL(t *testing.T) {
 	t.Parallel()
 
 	sql := buildShowExternalFunctionByIDSQL(NewSchemaObjectIdentifier("DB", "SCH", "MY_FUNC"))
-	assert.Contains(t, sql, "SHOW EXTERNAL FUNCTIONS")
+	assert.Contains(t, sql, "SHOW USER FUNCTIONS")
 	assert.Contains(t, sql, "LIKE")
 }
 
@@ -196,7 +196,7 @@ func TestExternalFunctionClient_ShowByID_InvalidName(t *testing.T) {
 	t.Parallel()
 
 	client := NewExternalFunctionClient(nil)
-	_, err := client.ShowByID(t.Context(), NewSchemaObjectIdentifier("DB", "SCH", ""))
+	_, err := client.ShowByID(t.Context(), NewSchemaObjectIdentifier("DB", "SCH", ""), nil)
 	require.Error(t, err)
 	assert.True(t, IsTerminalError(err))
 }

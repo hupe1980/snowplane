@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: Pipe
 metadata:
   name: my-pipe
+  namespace: snowplane-system
 spec:
   name: MY_PIPE
   providerRef:

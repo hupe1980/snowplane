@@ -397,3 +397,35 @@ func TestComputeFQN_CrossNamespaceRef(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `"REMOTE_DB"."MY_SCHEMA"`, fqn)
 }
+
+func TestOwnershipValidatorDefersNonClaimsAndDifferentProviders(t *testing.T) {
+	t.Parallel()
+	existing := makeDB("owner", "default", "MY_DB", "uid-owner", reconciler.ComputeExternalNameHash(`"MY_DB"`))
+	existing.Spec.ProviderRef.Name = "first"
+	v := &OwnershipValidator{Client: fake.NewClientBuilder().WithScheme(testutil.TestScheme()).WithObjects(existing).Build()}
+	incoming := makeDB("other", "default", "MY_DB", "uid-other", "")
+	incoming.Spec.ProviderRef.Name = "second"
+	allowed := func() bool {
+		return v.Handle(t.Context(), buildRequest(t, admissionv1.Update, incoming, "default")).Allowed
+	}
+	assert.True(t, allowed())
+	incoming.Spec.ProviderRef.Name = "first"
+	assert.False(t, allowed())
+	incoming.Spec.ManagementPolicies.ObserveOnly = testutil.Ptr(true)
+	assert.True(t, allowed())
+	incoming.Spec.ManagementPolicies.ObserveOnly = nil
+	now := metav1.Now()
+	incoming.DeletionTimestamp = &now
+	assert.True(t, allowed())
+}
+
+func TestRejectForceDestroy(t *testing.T) {
+	obj := makeDB("protected", "default", "DATA", "", "")
+	obj.Annotations = map[string]string{snowplanev1alpha1.AnnotationForceDestroy: "true"}
+	v := &OwnershipValidator{}
+	req := buildRequest(t, admissionv1.Create, obj, "default")
+	require.False(t, v.Handle(t.Context(), req).Allowed)
+	now := metav1.Now()
+	obj.DeletionTimestamp = &now
+	require.True(t, v.Handle(t.Context(), buildRequest(t, admissionv1.Update, obj, "default")).Allowed)
+}

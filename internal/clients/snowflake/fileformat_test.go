@@ -25,7 +25,7 @@ func TestBuildCreateFileFormatSQL(t *testing.T) {
 		}
 		got, err := buildCreateFileFormatSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE FILE FORMAT IF NOT EXISTS "DB"."SCH"."MY_CSV"`)
+		assert.Contains(t, got, `CREATE FILE FORMAT "DB"."SCH"."MY_CSV"`)
 		assert.Contains(t, got, "TYPE = 'CSV'")
 	})
 

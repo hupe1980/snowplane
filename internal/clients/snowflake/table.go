@@ -48,7 +48,7 @@ type CreateTableOptions struct {
 	ClusterBy                  []string
 
 	// UseCreateOrAlter emits CREATE OR ALTER TABLE instead of
-	// CREATE TABLE IF NOT EXISTS. Requires Snowflake support.
+	// CREATE TABLE. Requires Snowflake support.
 	UseCreateOrAlter bool
 }
 
@@ -526,7 +526,7 @@ func (t *TableClient) ShowByID(ctx context.Context, name SchemaObjectIdentifier)
 	}
 	defer closeRows(rows)
 
-	return scanTableShowOutput(rows, name.Name())
+	return scanTableShowOutput(rows, name)
 }
 
 // buildDescribeTableSQL builds the DESCRIBE TABLE SQL statement.
@@ -624,8 +624,8 @@ func (t *TableClient) Observe(ctx context.Context, name SchemaObjectIdentifier) 
 }
 
 // scanTableShowOutput scans SHOW TABLES results for a matching row.
-func scanTableShowOutput(rows *sql.Rows, name string) (*v1alpha1.TableShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.TableShowOutput, error) {
+func scanTableShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.TableShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.TableShowOutput, error) {
 		rt, _ := parseInt32(m["retention_time"])
 
 		return &v1alpha1.TableShowOutput{

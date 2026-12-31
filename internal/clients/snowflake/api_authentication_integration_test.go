@@ -30,7 +30,7 @@ func TestBuildCreateAPIAuthIntegrationSQL(t *testing.T) {
 
 		got, err := buildCreateAPIAuthIntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE SECURITY INTEGRATION IF NOT EXISTS "MY_CC_AUTH"`)
+		assert.Contains(t, got, `CREATE SECURITY INTEGRATION "MY_CC_AUTH"`)
 		assert.Contains(t, got, "TYPE = API_AUTHENTICATION AUTH_TYPE = OAUTH2")
 		assert.Contains(t, got, "OAUTH_GRANT = CLIENT_CREDENTIALS")
 		assert.Contains(t, got, "OAUTH_CLIENT_ID = 'client-id'")

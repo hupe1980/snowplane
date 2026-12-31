@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: FileFormat
 metadata:
   name: my-csv-format
+  namespace: snowplane-system
 spec:
   name: MY_CSV_FORMAT
   providerRef:

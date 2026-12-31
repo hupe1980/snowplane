@@ -6,7 +6,7 @@ import (
 	"github.com/hupe1980/snowplane/internal/controller/reconciler"
 )
 
-// lateInitialize fills spec fields from the observed Snowflake state during adoption.
+// lateInitialize fills spec fields from the observed Snowflake state.
 func lateInitialize(obj *snowplanev1alpha1.SecondaryDatabase, obs *reconciler.Observation[*snowflake.SecondaryDatabaseObservation]) bool {
 	if obs.Detail == nil || obs.Detail.ShowOutput == nil {
 		return false

@@ -7,10 +7,7 @@ import (
 	"strings"
 
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -120,51 +117,7 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.ExternalTable{},
-				".spec.databaseRef.name",
-				func(o sigs.Object) []string {
-					s, ok := o.(*snowplanev1alpha1.ExternalTable)
-					if !ok || s.Spec.DatabaseRef == nil {
-						return nil
-					}
-
-					return []string{s.Spec.DatabaseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.databaseRef.name: %w", err)
-			}
-
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.ExternalTable{},
-				".spec.schemaRef.name",
-				func(o sigs.Object) []string {
-					s, ok := o.(*snowplanev1alpha1.ExternalTable)
-					if !ok || s.Spec.SchemaRef == nil {
-						return nil
-					}
-
-					return []string{s.Spec.SchemaRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.schemaRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.ExternalTableList{} }, ".spec.databaseRef.name", "listing external tables for database watch")),
-			)
-
-			bldr.Watches(
-				&snowplanev1alpha1.Schema{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.ExternalTableList{} }, ".spec.schemaRef.name", "listing external tables for schema watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.WatchScope(&snowplanev1alpha1.ExternalTable{}, &snowplanev1alpha1.ExternalTableList{}),
 	}
 }
 

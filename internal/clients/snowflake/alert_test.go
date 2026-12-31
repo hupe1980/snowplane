@@ -28,7 +28,7 @@ func TestBuildCreateAlertSQL(t *testing.T) {
 		got, err := buildCreateAlertSQL(opts)
 		require.NoError(t, err)
 		assert.Equal(t,
-			`CREATE ALERT IF NOT EXISTS "MY_DB"."MY_SCHEMA"."MY_ALERT" WAREHOUSE = "MY_WH" SCHEDULE = '5 MINUTE' IF( EXISTS( SELECT COUNT(*) FROM my_table WHERE status = 'ERROR' )) THEN CALL SYSTEM$SEND_EMAIL('alerts@example.com', 'Alert', 'Errors detected')`,
+			`CREATE ALERT "MY_DB"."MY_SCHEMA"."MY_ALERT" WAREHOUSE = "MY_WH" SCHEDULE = '5 MINUTE' IF( EXISTS( SELECT COUNT(*) FROM my_table WHERE status = 'ERROR' )) THEN CALL SYSTEM$SEND_EMAIL('alerts@example.com', 'Alert', 'Errors detected')`,
 			got)
 	})
 
@@ -73,7 +73,7 @@ func TestBuildCreateAlertSQL(t *testing.T) {
 		got, err := buildCreateAlertSQL(opts)
 		require.NoError(t, err)
 		assert.Equal(t,
-			`CREATE ALERT IF NOT EXISTS "DB"."SCH"."A" IF( EXISTS( SELECT 1 )) THEN SELECT 2`,
+			`CREATE ALERT "DB"."SCH"."A" IF( EXISTS( SELECT 1 )) THEN SELECT 2`,
 			got)
 	})
 }

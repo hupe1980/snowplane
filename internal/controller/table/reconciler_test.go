@@ -207,7 +207,7 @@ func newTestReconcilerWithIndex(mock *mockService, objs ...runtime.Object) *reco
 				return nil
 			}
 
-			return []string{t.Spec.DatabaseRef.Name}
+			return refresolver.ReferenceKeys(t.Namespace, t.Spec.DatabaseRef)
 		}).
 		WithIndex(&snowplanev1alpha1.Table{}, ".spec.schemaRef.name", func(o client.Object) []string {
 			t, ok := o.(*snowplanev1alpha1.Table)
@@ -215,7 +215,7 @@ func newTestReconcilerWithIndex(mock *mockService, objs ...runtime.Object) *reco
 				return nil
 			}
 
-			return []string{t.Spec.SchemaRef.Name}
+			return refresolver.ReferenceKeys(t.Namespace, t.Spec.SchemaRef)
 		})
 
 	for _, obj := range objs {
@@ -405,6 +405,7 @@ func TestReconcile_UpdateComment(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, table, db, schema, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, table, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytable", "default"))
 	require.NoError(t, err)
 	require.NotNil(t, capturedOpts.Comment)
@@ -440,6 +441,7 @@ func TestReconcile_DeleteTable(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, table, db, schema, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, table, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytable", "default"))
 	require.NoError(t, err)
 	assert.True(t, dropped)
@@ -471,6 +473,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, table, db, schema, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, table, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mytable", "default"))
 	require.NoError(t, err)
 	assert.False(t, dropped)

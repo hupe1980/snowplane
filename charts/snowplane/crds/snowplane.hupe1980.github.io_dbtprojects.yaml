@@ -1,0 +1,485 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: dbtprojects.snowplane.hupe1980.github.io
+spec:
+  group: snowplane.hupe1980.github.io
+  names:
+    categories:
+    - snowplane
+    kind: DBTProject
+    listKind: DBTProjectList
+    plural: dbtprojects
+    singular: dbtproject
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: READY
+      type: string
+    - jsonPath: .status.deploymentState
+      name: DEPLOYMENT
+      type: string
+    - jsonPath: .spec.name
+      name: SNOWFLAKE-NAME
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: DBTProject inspects Snowflake dbt deployment metadata without
+          running project code.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: DBTProjectSpec describes the expected deployment. The controller
+              only reads project metadata.
+            properties:
+              commit:
+                description: Commit is the full Git commit to compare against deployment
+                  history.
+                pattern: ^[0-9a-f]{40}$
+                type: string
+              databaseName:
+                description: DatabaseName is an existing parent database identifier.
+                maxLength: 255
+                pattern: ^[^.]+$
+                type: string
+              databaseRef:
+                description: DatabaseRef references the parent database.
+                properties:
+                  name:
+                    description: Name of the referent.
+                    maxLength: 255
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace defaults to the local namespace. Remote
+                      references require provider approval.
+                    type: string
+                required:
+                - name
+                type: object
+              deletionPolicy:
+                default: Orphan
+                description: |-
+                  DeletionPolicy retains the target by default. Delete requests remote cleanup.
+                  Database, Schema, SecondaryDatabase and SharedDatabase only allow Orphan.
+                enum:
+                - Delete
+                - Orphan
+                type: string
+              managementPolicies:
+                description: ManagementPolicies specifies lifecycle policies for this
+                  resource.
+                properties:
+                  adoptionPolicy:
+                    default: fail-if-exists
+                    description: AdoptionPolicy requires explicit adoption of an existing,
+                      visible object.
+                    enum:
+                    - adopt
+                    - fail-if-exists
+                    type: string
+                  createOrAlter:
+                    default: false
+                    description: |-
+                      CreateOrAlter opts into full definitions on supported kinds. Omitted
+                      properties may reset. Updates use targeted ALTER by default.
+                    type: boolean
+                  driftPolicy:
+                    default: correct
+                    description: DriftPolicy controls correction of external changes.
+                      Both modes allow spec updates.
+                    enum:
+                    - correct
+                    - detect-only
+                    type: string
+                  observeOnly:
+                    description: |-
+                      ObserveOnly reads status without taking ownership or changing Snowflake.
+                      Removing the resource leaves the target intact.
+                    type: boolean
+                type: object
+              name:
+                description: Name is the exact Snowflake project identifier.
+                maxLength: 255
+                minLength: 1
+                pattern: ^[^.]+$
+                type: string
+              paused:
+                description: Paused suspends Snowflake operations. Local retention
+                  can still finish.
+                type: boolean
+              projectDirectory:
+                description: |-
+                  ProjectDirectory is the reviewed relative path, or "." for the repository root.
+                  Snowflake deployment history does not independently verify this path.
+                maxLength: 512
+                pattern: ^(\.|[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*)$
+                type: string
+              providerRef:
+                description: ProviderRef references the ProviderConfig to use for
+                  Snowflake connectivity.
+                properties:
+                  name:
+                    default: default
+                    description: Name of the ProviderConfig to use.
+                    maxLength: 255
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace defaults to the local namespace. Only an explicitly delegated
+                      Schema can use a remote provider.
+                    type: string
+                type: object
+              repositoryRef:
+                description: RepositoryRef names a Ready GitRepository in the same
+                  namespace, provider and schema.
+                properties:
+                  name:
+                    description: Name of the referent.
+                    maxLength: 255
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace defaults to the local namespace. Remote
+                      references require provider approval.
+                    type: string
+                required:
+                - name
+                type: object
+              runtime:
+                description: Runtime is the expected dbt version reported by Snowflake.
+                maxLength: 64
+                pattern: ^[0-9]+\.[0-9]+(\.[0-9]+)?$
+                type: string
+              schemaName:
+                description: SchemaName is an existing schema identifier.
+                maxLength: 255
+                pattern: ^[^.]+$
+                type: string
+              schemaRef:
+                description: SchemaRef references the parent schema.
+                properties:
+                  name:
+                    description: Name of the referent.
+                    maxLength: 255
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: Namespace defaults to the local namespace. Remote
+                      references require provider approval.
+                    type: string
+                required:
+                - name
+                type: object
+              target:
+                description: Target is the expected default dbt target.
+                maxLength: 255
+                pattern: ^[A-Za-z0-9_-]+$
+                type: string
+              useRole:
+                description: |-
+                  UseRole specifies the Snowflake role to activate via USE ROLE before
+                  CREATE/ALTER/DROP operations. In Snowflake's DAC model the role active
+                  at CREATE time becomes the object owner, so this field indirectly
+                  controls initial ownership.
+                  This field is immutable after the resource has been created in Snowflake.
+                maxLength: 255
+                minLength: 1
+                type: string
+            required:
+            - commit
+            - name
+            - projectDirectory
+            - providerRef
+            - repositoryRef
+            - runtime
+            - target
+            type: object
+            x-kubernetes-validations:
+            - message: spec.useRole is immutable (delete and recreate the resource
+                to change)
+              rule: has(oldSelf.useRole) == has(self.useRole) && (!has(self.useRole)
+                || self.useRole == oldSelf.useRole)
+            - message: project name and provider are immutable
+              rule: self.name == oldSelf.name && self.providerRef == oldSelf.providerRef
+            - message: DBTProject requires observeOnly without adoption or createOrAlter
+              rule: has(self.managementPolicies) && has(self.managementPolicies.observeOnly)
+                && self.managementPolicies.observeOnly && (!has(self.managementPolicies.adoptionPolicy)
+                || self.managementPolicies.adoptionPolicy == 'fail-if-exists') &&
+                (!has(self.managementPolicies.createOrAlter) || !self.managementPolicies.createOrAlter)
+            - message: DBTProject only supports Orphan
+              rule: '!has(self.deletionPolicy) || self.deletionPolicy == ''Orphan'''
+            - message: choose exactly one name or reference for both database and
+                schema
+              rule: has(self.databaseRef) != has(self.databaseName) && has(self.schemaRef)
+                != has(self.schemaName)
+            - message: repositoryRef must be local
+              rule: '!has(self.repositoryRef.namespace)'
+            - message: database is immutable
+              rule: has(self.databaseRef) == has(oldSelf.databaseRef) && (!has(self.databaseRef)
+                || self.databaseRef == oldSelf.databaseRef) && has(self.databaseName)
+                == has(oldSelf.databaseName) && (!has(self.databaseName) || self.databaseName
+                == oldSelf.databaseName)
+            - message: schema is immutable
+              rule: has(self.schemaRef) == has(oldSelf.schemaRef) && (!has(self.schemaRef)
+                || self.schemaRef == oldSelf.schemaRef) && has(self.schemaName) ==
+                has(oldSelf.schemaName) && (!has(self.schemaName) || self.schemaName
+                == oldSelf.schemaName)
+          status:
+            description: |-
+              DBTProjectStatus contains deployment evidence only. A matching deployment
+              does not establish a successful build or the integrity of live files.
+            properties:
+              binding:
+                description: |-
+                  Binding records the external target and the last confirmed write phase.
+                  Observation alone never establishes a binding.
+                properties:
+                  account:
+                    description: Account is the Snowflake account identifier used
+                      for the binding.
+                    type: string
+                  attemptGeneration:
+                    description: AttemptGeneration ties an in-flight write to the
+                      requested version.
+                    format: int64
+                    type: integer
+                  identifier:
+                    description: Identifier is the adapter's exact external target,
+                      including its scope.
+                    type: string
+                  origin:
+                    description: Origin records how the resource acquired the target.
+                      Missing evidence cannot authorize writes.
+                    enum:
+                    - Create
+                    - Adopt
+                    type: string
+                  ownerUID:
+                    description: OwnerUID prevents transferring management between
+                      Kubernetes objects.
+                    type: string
+                  pendingSince:
+                    description: PendingSince records the start of bounded verification.
+                    format: date-time
+                    type: string
+                  phase:
+                    description: Phase records whether a write is pending, confirmed
+                      or fully reconciled.
+                    enum:
+                    - Executing
+                    - Created
+                    - Managed
+                    - Reverting
+                    - Held
+                    - Verifying
+                    - Retained
+                    type: string
+                  providerUID:
+                    description: ProviderUID prevents a replacement provider from
+                      inheriting write authority.
+                    type: string
+                  region:
+                    description: Region is the measured Snowflake region.
+                    type: string
+                  verificationReads:
+                    description: VerificationReads counts inconclusive observations
+                      after acknowledgement.
+                    format: int32
+                    type: integer
+                required:
+                - account
+                - identifier
+                - phase
+                type: object
+              comparison:
+                description: |-
+                  Comparison presents only field paths and a result for the specified generation.
+                  A match covers observable, explicitly managed fields. No values are serialized.
+                properties:
+                  fields:
+                    items:
+                      maxLength: 96
+                      type: string
+                    maxItems: 32
+                    type: array
+                  observedGeneration:
+                    format: int64
+                    type: integer
+                  outcome:
+                    enum:
+                    - Match
+                    - Change
+                    - Conflict
+                    - Incomplete
+                    type: string
+                  truncated:
+                    type: boolean
+                required:
+                - observedGeneration
+                - outcome
+                type: object
+              conditions:
+                description: Conditions represent the latest available observations
+                  of the resource's state.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              databaseName:
+                type: string
+              deploymentState:
+                description: DeploymentState compares the last reported deployment
+                  with the requested revision.
+                enum:
+                - DeploymentObserved
+                - ProvenanceUnavailable
+                - LegacyVersionModel
+                - RevisionMismatch
+                - SourceMismatch
+                - SettingsMismatch
+                type: string
+              fullyQualifiedName:
+                description: FullyQualifiedName is the Snowflake fully qualified identifier
+                  for this resource.
+                type: string
+              lastAppliedSpecHash:
+                description: |-
+                  LastAppliedSpecHash is the SHA-256 hash of the spec as of the last
+                  successful reconciliation. The reconciler uses this to distinguish
+                  spec changes (user edited the CR) from external drift (Snowflake
+                  state diverged without a spec change). The hash describes desired fields only.
+                type: string
+              lastReconcileTime:
+                description: |-
+                  LastReconcileTime is the timestamp of the most recent successful
+                  reconciliation. Useful for SLO monitoring and diagnosing whether
+                  reconciliation is running for a specific resource.
+                format: date-time
+                type: string
+              observedCommit:
+                description: ObservedCommit is populated only for a valid full Git
+                  commit.
+                pattern: ^[0-9a-f]{40}$
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the most recent metadata.generation
+                  observed by the controller.
+                format: int64
+                type: integer
+              schemaName:
+                type: string
+              source:
+                description: ObservationSource links a successful read to the exact
+                  resource and provider revision.
+                properties:
+                  account:
+                    type: string
+                  credentialVersion:
+                    description: CredentialVersion must match the provider revision
+                      used for observation.
+                    type: string
+                  providerGeneration:
+                    format: int64
+                    type: integer
+                  providerUID:
+                    type: string
+                  region:
+                    type: string
+                  resourceUID:
+                    type: string
+                required:
+                - account
+                - credentialVersion
+                - providerGeneration
+                - providerUID
+                - region
+                - resourceUID
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

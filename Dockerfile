@@ -1,9 +1,10 @@
 # Build stage
-FROM golang:1.25-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
+ARG REVISION=unknown
 
 RUN apk add --no-cache git ca-certificates
 
@@ -15,13 +16,20 @@ RUN go mod download
 RUN go mod verify
 
 # Build
-COPY . .
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
-    -ldflags="-s -w -X main.version=${VERSION}" \
+COPY api/ api/
+COPY internal/ internal/
+COPY cmd/manager/ cmd/manager/
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false \
+    -ldflags="-s -w -X main.version=${VERSION} -X main.revision=${REVISION}" \
     -o manager ./cmd/manager
 
 # Runtime stage
 FROM gcr.io/distroless/static:nonroot
+
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 
 WORKDIR /
 COPY --from=builder /workspace/manager .

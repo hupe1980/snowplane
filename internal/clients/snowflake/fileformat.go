@@ -26,7 +26,7 @@ type CreateFileFormatOptions struct {
 	Type string // CSV, JSON, AVRO, ORC, PARQUET, XML
 
 	// UseCreateOrAlter emits CREATE OR ALTER FILE FORMAT instead of
-	// CREATE FILE FORMAT IF NOT EXISTS.
+	// CREATE FILE FORMAT.
 	UseCreateOrAlter           bool
 	FieldDelimiter             *string
 	RecordDelimiter            *string
@@ -361,7 +361,7 @@ func (ff *FileFormatClient) ShowByID(ctx context.Context, name SchemaObjectIdent
 	}
 	defer closeRows(rows)
 
-	return scanFileFormatShowOutput(rows, name.Name())
+	return scanFileFormatShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a FileFormatObservation.
@@ -382,8 +382,8 @@ func (ff *FileFormatClient) Observe(ctx context.Context, name SchemaObjectIdenti
 }
 
 // scanFileFormatShowOutput scans SHOW FILE FORMATS results for a matching row.
-func scanFileFormatShowOutput(rows *sql.Rows, name string) (*v1alpha1.FileFormatShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.FileFormatShowOutput, error) {
+func scanFileFormatShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.FileFormatShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.FileFormatShowOutput, error) {
 		return &v1alpha1.FileFormatShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

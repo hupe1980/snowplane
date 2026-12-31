@@ -22,7 +22,7 @@ func TestBuildCreateSchemaSQL_Minimal(t *testing.T) {
 		Name: NewDatabaseObjectIdentifier("ANALYTICS", "PUBLIC"),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, `CREATE SCHEMA IF NOT EXISTS "ANALYTICS"."PUBLIC"`, sql)
+	assert.Equal(t, `CREATE SCHEMA "ANALYTICS"."PUBLIC"`, sql)
 }
 
 func TestBuildCreateSchemaSQL_Transient(t *testing.T) {
@@ -33,7 +33,7 @@ func TestBuildCreateSchemaSQL_Transient(t *testing.T) {
 		Transient: true,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, `CREATE TRANSIENT SCHEMA IF NOT EXISTS "ANALYTICS"."STAGING"`, sql)
+	assert.Equal(t, `CREATE TRANSIENT SCHEMA "ANALYTICS"."STAGING"`, sql)
 }
 
 func TestBuildCreateSchemaSQL_ManagedAccess(t *testing.T) {
@@ -44,7 +44,7 @@ func TestBuildCreateSchemaSQL_ManagedAccess(t *testing.T) {
 		ManagedAccess: ptr(true),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, `CREATE SCHEMA IF NOT EXISTS "ANALYTICS"."SECURE" WITH MANAGED ACCESS`, sql)
+	assert.Equal(t, `CREATE SCHEMA "ANALYTICS"."SECURE" WITH MANAGED ACCESS`, sql)
 }
 
 func TestBuildCreateSchemaSQL_AllOptions(t *testing.T) {
@@ -71,7 +71,7 @@ func TestBuildCreateSchemaSQL_AllOptions(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	expected := `CREATE TRANSIENT SCHEMA IF NOT EXISTS "DB"."FULL_SCHEMA" WITH MANAGED ACCESS` +
+	expected := `CREATE TRANSIENT SCHEMA "DB"."FULL_SCHEMA" WITH MANAGED ACCESS` +
 		` COMMENT = 'test schema'` +
 		` DATA_RETENTION_TIME_IN_DAYS = 7` +
 		` MAX_DATA_EXTENSION_TIME_IN_DAYS = 14` +

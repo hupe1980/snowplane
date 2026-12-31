@@ -30,7 +30,6 @@ type Service interface {
 	Observe(ctx context.Context, name snowflake.AccountObjectIdentifier) (*snowflake.SharedDatabaseObservation, error)
 	Create(ctx context.Context, opts snowflake.CreateSharedDatabaseOptions) error
 	Alter(ctx context.Context, opts snowflake.AlterSharedDatabaseOptions) error
-	Drop(ctx context.Context, name snowflake.AccountObjectIdentifier) error
 }
 
 // ServiceFactory creates a Service from a Snowflake client.
@@ -79,9 +78,6 @@ func newAdapter(sf ServiceFactory) *reconciler.BaseAdapter[*snowplanev1alpha1.Sh
 		}),
 		AlterFn: reconciler.MakeAlter(func(ctx context.Context, svc Service, opts *snowflake.AlterSharedDatabaseOptions) error {
 			return svc.Alter(ctx, *opts)
-		}),
-		DropFn: reconciler.MakeDrop(func(ctx context.Context, svc Service, id snowflake.AccountObjectIdentifier) error {
-			return svc.Drop(ctx, id)
 		}),
 		ValidateImmutableFn: validateImmutableFields,
 		BuildAlterOptsFn: reconciler.MakeBuildAlterOpts(func(_ context.Context, obj *snowplanev1alpha1.SharedDatabase, id snowflake.AccountObjectIdentifier, obs *reconciler.Observation[*snowflake.SharedDatabaseObservation]) (reconciler.AlterOptions, error) {

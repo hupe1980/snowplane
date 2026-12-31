@@ -4,14 +4,13 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -39,10 +38,16 @@ func ProviderCacheKey(namespace, name string) string {
 // ResolvedProvider contains the resolved Snowflake client along with
 // provider metadata useful for structured logging and metrics.
 type ResolvedProvider struct {
-	Client   clientfactory.SnowflakeClient
-	CacheKey string // Namespace-qualified key (e.g. "system/default") for cache/metrics
-	Name     string // ProviderConfig name (e.g. "default")
-	Account  string // Snowflake account identifier (e.g. "orgname-accountname")
+	Source    *snowplanev1alpha1.ObservationSource
+	ParentUID string
+	// Revalidate checks credentials and authorization with a direct read before a write.
+	Revalidate func(context.Context, client.Reader) error
+	Client     clientfactory.SnowflakeClient
+	CacheKey   string // Namespace-qualified key (e.g. "system/default") for cache/metrics
+	Name       string // ProviderConfig name (e.g. "default")
+	Account    string // Snowflake account identifier (e.g. "orgname-accountname")
+	Region     string // Legacy account locators also need a region.
+	UseRole    string // Approved role override for a scoped connection, if requested.
 
 	// AllowedDatabases is the ProviderConfig's database restriction list.
 	// Empty means all databases are allowed.
@@ -53,8 +58,146 @@ type ResolvedProvider struct {
 	AllowedSchemas []string
 
 	// AllowedRefNamespaces is the ProviderConfig's cross-namespace reference restriction.
-	// Empty means all namespaces are allowed.
+	// Empty permits only local references.
 	AllowedRefNamespaces []string
+}
+
+// Resource supplies the lifecycle and role used to authorize a provider request.
+type Resource interface {
+	conditions.ConditionedObject
+	GetDeletionTimestamp() *metav1.Time
+	GetUseRole() *string
+}
+
+// CredentialRevision identifies the Secret used to establish a connection.
+type CredentialRevision struct {
+	key     types.NamespacedName
+	uid     types.UID
+	version string
+}
+
+// Version identifies an observation epoch without publishing the Secret
+// name, UID, resource version or a digest of any credential bytes.
+func (v *CredentialRevision) Version() string {
+	if v == nil {
+		return "workload-identity"
+	}
+	if v.uid == "" || v.version == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(string(v.uid)+"\x00"+v.version)))
+}
+
+// Compare the exact input revision without fetching the credential bytes
+// again. Workload identity has no Kubernetes Secret to check.
+func (v *CredentialRevision) current(ctx context.Context, r client.Reader) bool {
+	if v == nil {
+		return true
+	}
+	if v.uid == "" || v.version == "" {
+		return false
+	}
+	var current metav1.PartialObjectMetadata
+	current.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+	return r.Get(ctx, v.key, &current) == nil && current.DeletionTimestamp.IsZero() &&
+		current.UID == v.uid && current.ResourceVersion == v.version
+}
+
+// LoadConfig reads one credential snapshot. Callers must clear the returned
+// secret bytes after use. The revision only holds Kubernetes metadata.
+func LoadConfig(ctx context.Context, c client.Reader, pc *snowplanev1alpha1.ProviderConfig) (snowflake.Config, *CredentialRevision, error) {
+	if pc.Spec.AuthenticationType == snowplanev1alpha1.AuthenticationTypeWorkloadIdentity {
+		cfg, err := BuildSnowflakeConfig(pc, nil)
+		return cfg, nil, err
+	}
+	ref := pc.Spec.Credentials.SecretRef
+	if ref == nil {
+		return snowflake.Config{}, nil, fmt.Errorf("spec.credentials.secretRef is required for %s authentication", pc.Spec.AuthenticationType)
+	}
+	key := types.NamespacedName{Name: ref.Name, Namespace: ref.Namespace}
+	if key.Namespace == "" {
+		key.Namespace = pc.Namespace
+	}
+	if key.Namespace != pc.Namespace {
+		return snowflake.Config{}, nil, errors.New("credentials must stay in the provider namespace")
+	}
+	secret := &corev1.Secret{}
+	if err := c.Get(ctx, key, secret); err != nil {
+		return snowflake.Config{}, nil, fmt.Errorf("fetching secret %q: %w", key, err)
+	}
+	if !secret.DeletionTimestamp.IsZero() {
+		return snowflake.Config{}, nil, errors.New("provider credential Secret is terminating")
+	}
+	cfg, err := BuildSnowflakeConfig(pc, secret)
+	return cfg, &CredentialRevision{key: key, uid: secret.UID, version: secret.ResourceVersion}, err
+}
+
+// readyFor rejects stale Ready conditions after a spec edit. During provider
+// deletion, only dependents running cleanup may use the last verified connection.
+func readyFor(pc *snowplanev1alpha1.ProviderConfig, obj Resource) bool {
+	ready := conditions.Get(pc, snowplanev1alpha1.TypeReady)
+	if ready == nil || ready.ObservedGeneration != pc.Generation {
+		return false
+	}
+	if pc.DeletionTimestamp.IsZero() {
+		return ready.Status == metav1.ConditionTrue
+	}
+	if obj.GetDeletionTimestamp().IsZero() {
+		return false
+	}
+	return ready.Status == metav1.ConditionTrue ||
+		(ready.Status == metav1.ConditionFalse && ready.Reason == snowplanev1alpha1.ReasonInUse &&
+			pc.Status.ObservedGeneration == pc.Generation)
+}
+
+// authorizedProvider reads a fresh copy and applies access policy before
+// any credentials are loaded. The role is normalized on this copy only.
+func authorizedProvider(
+	ctx context.Context,
+	c client.Reader,
+	factory *clientfactory.ClientFactory,
+	obj Resource,
+	pcKey types.NamespacedName,
+	namespace string,
+) (*snowplanev1alpha1.ProviderConfig, error) {
+	pc := &snowplanev1alpha1.ProviderConfig{}
+	if err := c.Get(ctx, pcKey, pc); err != nil {
+		msg := fmt.Sprintf("ProviderConfig %q not found: %v", pcKey.Name, err)
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyWait, msg)
+
+		return nil, fmt.Errorf("fetching ProviderConfig: %w", err)
+	}
+
+	if allowed, err := permitted(ctx, c, pc, obj, namespace); err != nil {
+		msg := fmt.Sprintf("namespace evaluation error for ProviderConfig %q: %v", pcKey.Name, err)
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonNamespaceNotAllowed, msg)
+
+		return nil, fmt.Errorf("namespace evaluation failed: %w", err)
+	} else if !allowed {
+		msg := fmt.Sprintf("namespace %q is not allowed to use ProviderConfig %q", namespace, pcKey.Name)
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonNamespaceNotAllowed, msg)
+
+		return nil, fmt.Errorf("namespace not allowed: %s", msg)
+	}
+
+	if !readyFor(pc, obj) {
+		msg := fmt.Sprintf("ProviderConfig %q is not ready", pcKey)
+		if !pc.DeletionTimestamp.IsZero() && obj.GetDeletionTimestamp().IsZero() {
+			msg = fmt.Sprintf("ProviderConfig %q is terminating and only permits cleanup", pcKey)
+		}
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyWait, msg)
+		return nil, fmt.Errorf("%w: %s", ErrProviderConfigNotReady, msg)
+	}
+
+	// Recheck on each request. The manager's role policy may have changed
+	// since the provider controller last wrote status.
+	role, err := factory.ResolveRole(pc.Spec.Role)
+	if err != nil {
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonRoleNotAllowed, err.Error())
+		return nil, err
+	}
+	pc.Spec.Role = role
+	return pc, nil
 }
 
 // ResolveClient resolves the Snowflake client for a managed resource by
@@ -67,9 +210,9 @@ type ResolvedProvider struct {
 // (name and account) for structured log enrichment.
 func ResolveClient(
 	ctx context.Context,
-	c client.Client,
+	c client.Reader,
 	factory *clientfactory.ClientFactory,
-	obj conditions.ConditionedObject,
+	obj Resource,
 	providerRef snowplanev1alpha1.ProviderReference,
 	namespace string,
 	rl *ratelimit.Limiter,
@@ -83,101 +226,25 @@ func ResolveClient(
 		pcNamespace = providerRef.Namespace
 	}
 
-	pc := &snowplanev1alpha1.ProviderConfig{}
 	pcKey := types.NamespacedName{
 		Namespace: pcNamespace,
 		Name:      providerRef.Name,
 	}
 
-	if err := c.Get(ctx, pcKey, pc); err != nil {
-		msg := fmt.Sprintf("ProviderConfig %q not found: %v", providerRef.Name, err)
-		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyWait, msg)
-
-		return nil, fmt.Errorf("fetching ProviderConfig: %w", err)
+	pc, err := authorizedProvider(ctx, c, factory, obj, pcKey, namespace)
+	if err != nil {
+		return nil, err
+	}
+	var useRole string
+	if override := obj.GetUseRole(); override != nil {
+		useRole, err = factory.ResolveRole(*override)
+		if err != nil {
+			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonRoleNotAllowed, err.Error())
+			return nil, err
+		}
 	}
 
-	// Enforce namespace restrictions: check static AllowedNamespaces list
-	// and AllowedNamespaceSelector (OR semantics).
-	if allowed, err := isNamespacePermitted(ctx, c, &pc.Spec, namespace); err != nil {
-		msg := fmt.Sprintf("namespace evaluation error for ProviderConfig %q: %v", providerRef.Name, err)
-		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonNamespaceNotAllowed, msg)
-
-		return nil, fmt.Errorf("namespace evaluation failed: %w", err)
-	} else if !allowed {
-		msg := fmt.Sprintf("namespace %q is not allowed to use ProviderConfig %q", namespace, providerRef.Name)
-		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonNamespaceNotAllowed, msg)
-
-		return nil, fmt.Errorf("namespace not allowed: %s", msg)
-	}
-
-	if !conditions.IsTrue(pc, snowplanev1alpha1.TypeReady) {
-		msg := fmt.Sprintf("ProviderConfig %q is not ready", providerRef.Name)
-		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyWait, msg)
-
-		return nil, ErrProviderConfigNotReady
-	}
-
-	// Circuit breaker: skip providers with many consecutive failures.
-	// Use namespace-qualified key to isolate per-namespace ProviderConfigs.
 	cacheKey := ProviderCacheKey(pc.Namespace, pc.Name)
-
-	if cb != nil {
-		if err := cb.Allow(cacheKey); err != nil {
-			msg := fmt.Sprintf("ProviderConfig %q circuit breaker open (consecutive failures exceeded threshold)", pc.Name)
-			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyNotReady, msg)
-
-			return nil, fmt.Errorf("circuit breaker open for provider %q: %w", cacheKey, err)
-		}
-	}
-
-	// WorkloadIdentity: no Secret needed — the driver reads the token file directly.
-	var cfg snowflake.Config
-
-	if pc.Spec.AuthenticationType == snowplanev1alpha1.AuthenticationTypeWorkloadIdentity {
-		var err error
-
-		cfg, err = BuildSnowflakeConfig(pc, nil)
-		if err != nil {
-			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonCredentialsError, err.Error())
-			return nil, err
-		}
-	} else {
-		if pc.Spec.Credentials.SecretRef == nil {
-			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonCredentialsError,
-				"spec.credentials.secretRef is required")
-			return nil, fmt.Errorf("spec.credentials.secretRef is required for %s authentication",
-				pc.Spec.AuthenticationType)
-		}
-
-		secret := &corev1.Secret{}
-		secretNS := pc.Spec.Credentials.SecretRef.Namespace
-
-		if secretNS == "" {
-			secretNS = pc.Namespace
-		}
-
-		secretRef := types.NamespacedName{
-			Namespace: secretNS,
-			Name:      pc.Spec.Credentials.SecretRef.Name,
-		}
-
-		if err := c.Get(ctx, secretRef, secret); err != nil {
-			msg := fmt.Sprintf("credentials secret %q not found: %v", secretRef, err)
-			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonCredentialsError, msg)
-
-			return nil, fmt.Errorf("fetching secret: %w", err)
-		}
-
-		var err error
-
-		cfg, err = BuildSnowflakeConfig(pc, secret)
-		if err != nil {
-			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonCredentialsError, err.Error())
-			return nil, err
-		}
-	}
-
-	hash := ComputeHash(cfg)
 
 	// Apply rate limiting before acquiring or creating the Snowflake client.
 	// Two levels:
@@ -188,7 +255,9 @@ func ResolveClient(
 	if rl != nil {
 		controllerWaited, accountWaited, err := rl.Wait(ctx, cacheKey, controllerName)
 		if err != nil {
-			return nil, fmt.Errorf("rate limit wait for provider %q controller %q: %w", cacheKey, controllerName, err)
+			waitErr := fmt.Errorf("rate limit wait for provider %q controller %q: %w", cacheKey, controllerName, err)
+			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyWait, waitErr.Error())
+			return nil, waitErr
 		}
 
 		if controllerWaited {
@@ -198,150 +267,112 @@ func ResolveClient(
 		if accountWaited {
 			metrics.SnowflakeAccountRateLimitWaits.With(prometheus.Labels{"provider": cacheKey}).Inc()
 		}
+
+		// The provider may have started terminating or revoked access while
+		// this request was queued. Skip the second lookup on the fast path.
+		if controllerWaited || accountWaited {
+			pc, err = authorizedProvider(ctx, c, factory, obj, pcKey, namespace)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	// Load secrets after any rate-limit delay so we don't hold stale secret
+	// material while queued. A cache hit must clear the owned copy too.
+	cfg, credential, err := LoadConfig(ctx, c, pc)
+	if err != nil {
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonCredentialsError, err.Error())
+		return nil, err
+	}
+	defer cfg.ZeroizeCredentials()
+	version := credential.Version()
+	if pc.Status.Identity != nil && (version == "" || version != pc.Status.CredentialVersion) {
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyNotReady, "Waiting for ProviderConfig to verify the current credential revision")
+		return nil, ErrProviderConfigNotReady
+	}
+	hash := ComputeHash(cfg, pc.UID, credential)
+
+	// Claim a half-open probe only after all local checks have passed.
+	if cb != nil {
+		if err := cb.Allow(cacheKey); err != nil {
+			msg := fmt.Sprintf("ProviderConfig %q circuit breaker open (consecutive failures exceeded threshold)", pc.Name)
+			conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyNotReady, msg)
+			return nil, fmt.Errorf("circuit breaker open for provider %q: %w", cacheKey, err)
+		}
 	}
 
 	sfClient, err := factory.GetOrCreate(ctx, cacheKey, hash, cfg)
 	if err != nil {
+		if cb != nil {
+			cb.CancelProbe(cacheKey)
+		}
 		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonReconcileError, fmt.Sprintf("failed to create Snowflake client: %v", err))
 		return nil, err
 	}
 
-	return &ResolvedProvider{
+	identity, err := VerifiedIdentity(ctx, sfClient, pc)
+	if err != nil || (identity != nil && pc.Status.Identity == nil) {
+		if cb != nil {
+			cb.CancelProbe(cacheKey)
+		}
+		conditions.SetNotReady(obj, snowplanev1alpha1.ReasonDependencyNotReady, "Waiting for a matching verified provider session")
+		return nil, ErrProviderConfigNotReady
+	}
+	resolved := &ResolvedProvider{
 		Client:               sfClient,
 		CacheKey:             cacheKey,
 		Name:                 pc.Name,
 		Account:              pc.Spec.Account,
+		Region:               pc.Spec.Region,
+		UseRole:              useRole,
 		AllowedDatabases:     pc.Spec.AllowedDatabases,
 		AllowedSchemas:       pc.Spec.AllowedSchemas,
 		AllowedRefNamespaces: pc.Spec.AllowedRefNamespaces,
-	}, nil
-}
-
-// isNamespacePermitted checks whether a namespace is permitted to reference a
-// ProviderConfig, evaluating both the static AllowedNamespaces list and the
-// AllowedNamespaceSelector label selector with OR semantics.
-//
-// Rules:
-//   - Neither AllowedNamespaces nor AllowedNamespaceSelector set → allow all
-//   - AllowedNamespaces matches (static list or "*") → allow
-//   - AllowedNamespaceSelector matches namespace labels → allow
-//   - Otherwise → deny
-func isNamespacePermitted(
-	ctx context.Context,
-	c client.Client,
-	spec *snowplanev1alpha1.ProviderConfigSpec,
-	namespace string,
-) (bool, error) {
-	hasStaticList := len(spec.AllowedNamespaces) > 0
-	hasSelector := spec.AllowedNamespaceSelector != nil
-
-	// No restrictions configured — allow all (backward compatible).
-	if !hasStaticList && !hasSelector {
-		return true, nil
 	}
-
-	// Check static list (no API call needed).
-	if hasStaticList {
-		for _, ns := range spec.AllowedNamespaces {
-			if ns == "*" || ns == namespace {
-				return true, nil
+	if identity != nil {
+		resolved.Account = identity.Account
+		resolved.Region = identity.Region
+		resolved.Source = &snowplanev1alpha1.ObservationSource{ProviderIdentity: *identity, ProviderUID: string(pc.UID), ProviderGeneration: pc.Generation, CredentialVersion: version}
+		if d := pc.Spec.Delegation; d != nil {
+			resolved.ParentUID = d.DatabaseUID
+		}
+		resolved.Revalidate = func(ctx context.Context, r client.Reader) error {
+			fresh, err := authorizedProvider(ctx, r, factory, obj, pcKey, namespace)
+			if err != nil || fresh.UID != pc.UID || fresh.Generation != pc.Generation || fresh.Status.CredentialVersion != version || fresh.Status.Identity == nil || *fresh.Status.Identity != *identity {
+				return ErrProviderConfigNotReady
 			}
+			if !credential.current(ctx, r) {
+				return ErrProviderConfigNotReady
+			}
+			return nil
 		}
 	}
-
-	// Check label selector (requires Namespace object lookup).
-	if hasSelector {
-		ns := &corev1.Namespace{}
-		if err := c.Get(ctx, types.NamespacedName{Name: namespace}, ns); err != nil {
-			return false, fmt.Errorf("fetching namespace %q for selector evaluation: %w", namespace, err)
-		}
-
-		selector, err := metav1.LabelSelectorAsSelector(spec.AllowedNamespaceSelector)
-		if err != nil {
-			return false, fmt.Errorf("invalid AllowedNamespaceSelector: %w", err)
-		}
-
-		if selector.Matches(labels.Set(ns.Labels)) {
-			return true, nil
-		}
-	}
-
-	return false, nil
+	return resolved, nil
 }
 
-// IsDatabaseAllowed checks whether a resolved database name is permitted by
-// the ProviderConfig's AllowedDatabases restriction.
+// IsDatabaseAllowed checks the identifier used in SQL. A reference supplies a
+// quoted name while an inline database name can be a plain string.
 func IsDatabaseAllowed(resolved *ResolvedProvider, database string) bool {
-	if len(resolved.AllowedDatabases) == 0 {
-		return true
-	}
-
-	for _, db := range resolved.AllowedDatabases {
-		if db == "*" {
-			return true
-		}
-
-		if strings.EqualFold(db, database) {
-			return true
-		}
-	}
-
-	return false
+	spec := snowplanev1alpha1.ProviderConfigSpec{AllowedDatabases: resolved.AllowedDatabases}
+	return spec.IsDatabaseAllowed(snowflake.ParseDatabaseNameFromFQN(database))
 }
 
-// IsSchemaAllowed checks whether a resolved schema name is permitted by
-// the ProviderConfig's AllowedSchemas restriction. Entries may be:
-//   - "SCHEMA" — matches the schema name in any database (case-insensitive)
-//   - "DATABASE.SCHEMA" — matches the fully-qualified name (case-insensitive)
+// IsSchemaAllowed checks the same exact database and schema names as the SQL
+// builder. A reference to a schema in another database must never silently
+// target a same-named schema in the requested database.
 func IsSchemaAllowed(resolved *ResolvedProvider, database, schemaName string) bool {
-	if len(resolved.AllowedSchemas) == 0 {
-		return true
+	db := snowflake.ParseDatabaseNameFromFQN(database)
+	parent, schema, qualified := snowflake.SplitSchemaIdentifier(schemaName)
+	if qualified && parent != db {
+		return false
 	}
-
-	for _, entry := range resolved.AllowedSchemas {
-		if entry == "*" {
-			return true
-		}
-
-		if parts := strings.SplitN(entry, ".", 2); len(parts) == 2 {
-			if strings.EqualFold(parts[0], database) && strings.EqualFold(parts[1], schemaName) {
-				return true
-			}
-		} else {
-			if strings.EqualFold(entry, schemaName) {
-				return true
-			}
-		}
-	}
-
-	return false
+	spec := snowplanev1alpha1.ProviderConfigSpec{AllowedSchemas: resolved.AllowedSchemas}
+	return spec.IsSchemaAllowed(db, schema)
 }
 
-// IsRefNamespaceAllowed checks whether a cross-namespace reference target is
-// permitted by the ProviderConfig's AllowedRefNamespaces restriction.
-// If targetNamespace is empty (same-namespace ref), it is always allowed.
+// IsRefNamespaceAllowed checks a reference against the resolved provider policy.
 func IsRefNamespaceAllowed(resolved *ResolvedProvider, sourceNamespace, targetNamespace string) bool {
-	if targetNamespace == "" || targetNamespace == sourceNamespace {
-		return true
-	}
-
-	if len(resolved.AllowedRefNamespaces) == 0 {
-		return true
-	}
-
-	for _, ns := range resolved.AllowedRefNamespaces {
-		if ns == "*" {
-			return true
-		}
-
-		if ns == "SAME" {
-			continue
-		}
-
-		if ns == targetNamespace {
-			return true
-		}
-	}
-
-	return false
+	spec := snowplanev1alpha1.ProviderConfigSpec{AllowedRefNamespaces: resolved.AllowedRefNamespaces}
+	return spec.IsRefNamespaceAllowed(sourceNamespace, targetNamespace)
 }

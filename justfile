@@ -17,11 +17,11 @@ test:
 test-short:
     go test -short -race ./...
 
-# Run envtest integration tests (requires setup-envtest)
+# Run envtest with the Kubernetes minor used by go.mod or a preinstalled asset path
 test-integration:
-    KUBEBUILDER_ASSETS="$(setup-envtest use -p path)" go test -tags integration -v -timeout 600s -count=1 ./test/integration/
+    KUBEBUILDER_ASSETS="${KUBEBUILDER_ASSETS:-$(setup-envtest use -p path 1.35.x)}" go test -tags integration -v -timeout 600s -count=1 ./test/integration/ ./cmd/dbtrelease
 
-# Run E2E tests (self-contained: spins up a k3s testcontainer automatically)
+# Run live Snowflake tests in an approved sandbox with a disposable k3s cluster
 test-e2e:
     go test -tags e2e -v -timeout 20m -count=1 ./test/e2e/
 
@@ -46,9 +46,9 @@ fmt:
 vet:
     go vet ./...
 
-# Run vulnerability check
+# Build the pinned scanner with the same Go toolchain that loads the packages.
 security:
-    govulncheck ./...
+    go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 # Build Docker image
 docker-build img='ghcr.io/hupe1980/snowplane:dev':
@@ -66,7 +66,7 @@ install:
 uninstall:
     kubectl delete -f config/crd/bases/
 
-# Run all checks (CI equivalent)
+# Run static, unit, build and packaging checks. Run test-integration and site-check separately.
 ci: lint vet security test build verify-crds verify-helm verify-fieldexport-kinds
 
 # Generate deepcopy methods, CRD manifests, and accessor boilerplate
@@ -83,9 +83,9 @@ manifests:
 sync-crds: manifests
     cp config/crd/bases/*.yaml charts/snowplane/crds/
 
-# Verify Helm chart CRDs match generated CRDs (CI check)
+# Rebuild in an empty snapshot and check both CRD trees, accessors and registry
 verify-crds:
-    @diff -rq config/crd/bases/ charts/snowplane/crds/ || (echo "ERROR: CRD drift detected. Run 'just sync-crds' to fix." && exit 1)
+    go run ./hack/verify-release schema
 
 # Verify FieldExport CEL kind allowlist matches the gen-accessors registry (CI check)
 verify-fieldexport-kinds:
@@ -106,3 +106,18 @@ verify-helm: helm-lint
 # Clean build artifacts
 clean:
     rm -rf bin/ coverage.out
+
+# Render the resource reference from the same CRDs shipped by Helm.
+site-reference:
+    go run ./hack/gen-reference
+
+site-build: site-reference
+    zola --root site build
+
+site-check: site-reference
+    zola --root site check --skip-external-links
+    zola --root site build
+    go test -count=1 -tags sitecheck ./hack/gen-reference
+
+site-serve: site-reference
+    zola --root site serve

@@ -47,22 +47,32 @@ func ParseDatabaseNameFromFQN(fqn string) string {
 	return name
 }
 
-// ParseSchemaNameFromFQN extracts the unquoted schema name from a
-// fully qualified DatabaseObjectIdentifier string such as `"MY_DB"."MY_SCHEMA"`.
-func ParseSchemaNameFromFQN(fqn string) string {
-	const sep = `"."`
-	idx := strings.LastIndex(fqn, sep)
-
-	if idx < 0 {
-		// Fallback: single-part identifier.
-		return ParseDatabaseNameFromFQN(fqn)
+// SplitSchemaIdentifier parses a quoted "database"."schema" reference or a
+// single schema name. Inside a quoted name, a doubled quote is literal, even
+// next to a dot. Only an unescaped closing quote can end the database part.
+func SplitSchemaIdentifier(fqn string) (database, schema string, qualified bool) {
+	if strings.HasPrefix(fqn, `"`) {
+		for i := 1; i < len(fqn); i++ {
+			if fqn[i] != '"' {
+				continue
+			}
+			if strings.HasPrefix(fqn[i:], `""`) {
+				i++
+				continue
+			}
+			if strings.HasPrefix(fqn[i:], `"."`) {
+				return ParseDatabaseNameFromFQN(fqn[:i+1]), ParseDatabaseNameFromFQN(fqn[i+2:]), true
+			}
+			break
+		}
 	}
+	return "", ParseDatabaseNameFromFQN(fqn), false
+}
 
-	part := fqn[idx+len(sep):]
-	part = strings.TrimSuffix(part, `"`)
-	part = strings.ReplaceAll(part, `""`, `"`)
-
-	return part
+// ParseSchemaNameFromFQN returns the schema component of a schema reference.
+func ParseSchemaNameFromFQN(fqn string) string {
+	_, schema, _ := SplitSchemaIdentifier(fqn)
+	return schema
 }
 
 // --- AccountObjectIdentifier ---
@@ -88,10 +98,9 @@ func (a AccountObjectIdentifier) FullyQualifiedName() string { return quoteIdent
 func (a AccountObjectIdentifier) String() string { return a.FullyQualifiedName() }
 
 // Equal reports whether two identifiers refer to the same object.
-// Comparison is case-insensitive because Snowflake treats unquoted
-// identifiers as case-insensitive (stored as uppercase internally).
+// Components are quoted when emitted in SQL, so case is significant.
 func (a AccountObjectIdentifier) Equal(other AccountObjectIdentifier) bool {
-	return strings.EqualFold(a.name, other.name)
+	return a == other
 }
 
 // --- DatabaseObjectIdentifier ---
@@ -122,10 +131,9 @@ func (d DatabaseObjectIdentifier) FullyQualifiedName() string {
 func (d DatabaseObjectIdentifier) String() string { return d.FullyQualifiedName() }
 
 // Equal reports whether two identifiers refer to the same object.
-// Comparison is case-insensitive because Snowflake treats unquoted
-// identifiers as case-insensitive (stored as uppercase internally).
+// Components are quoted when emitted in SQL, so case is significant.
 func (d DatabaseObjectIdentifier) Equal(other DatabaseObjectIdentifier) bool {
-	return strings.EqualFold(d.databaseName, other.databaseName) && strings.EqualFold(d.name, other.name)
+	return d == other
 }
 
 // --- SchemaObjectIdentifier ---
@@ -160,10 +168,9 @@ func (s SchemaObjectIdentifier) FullyQualifiedName() string {
 func (s SchemaObjectIdentifier) String() string { return s.FullyQualifiedName() }
 
 // Equal reports whether two identifiers refer to the same object.
-// Comparison is case-insensitive because Snowflake treats unquoted
-// identifiers as case-insensitive (stored as uppercase internally).
+// Components are quoted when emitted in SQL, so case is significant.
 func (s SchemaObjectIdentifier) Equal(other SchemaObjectIdentifier) bool {
-	return strings.EqualFold(s.databaseName, other.databaseName) && strings.EqualFold(s.schemaName, other.schemaName) && strings.EqualFold(s.name, other.name)
+	return s == other
 }
 
 // --- CallableIdentifier ---

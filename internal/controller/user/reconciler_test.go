@@ -310,6 +310,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -337,6 +338,7 @@ func TestReconcile_UpdateWithChanges(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 
@@ -363,6 +365,7 @@ func TestReconcile_AlterFails(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.Error(t, err)
 }
@@ -386,6 +389,7 @@ func TestReconcile_AlterTerminalError(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 
@@ -434,13 +438,16 @@ func TestReconcile_DeleteUser(t *testing.T) {
 
 	var dropped bool
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.UserObservation, error) {
+			return &snowflake.UserObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
 			dropped = true
 			return nil
 		},
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.True(t, dropped)
@@ -468,6 +475,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.False(t, dropped, "orphan policy should not drop the user")
@@ -488,6 +496,7 @@ func TestReconcile_DeleteAlreadyGone(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 }
@@ -501,12 +510,15 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 	user.DeletionTimestamp = &now
 
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.UserObservation, error) {
+			return &snowflake.UserObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
 			return fmt.Errorf("failed to drop")
 		},
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.Error(t, err)
 }
@@ -520,12 +532,13 @@ func TestReconcile_DeleteNoFinalizer(t *testing.T) {
 	user.DeletionTimestamp = &now
 
 	r := newTestReconciler(&mockService{}, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
 }
 
-func TestReconcile_DeleteUnblockedWhenProviderConfigMissing(t *testing.T) {
+func TestReconcile_DeleteUnboundWithoutProvider(t *testing.T) {
 	t.Parallel()
 
 	now := metav1.Now()
@@ -564,6 +577,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result, "immutable violation should not requeue")
@@ -591,6 +605,7 @@ func TestReconcile_ImmutableType(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result, "immutable violation should not requeue")
@@ -1075,6 +1090,7 @@ func TestReconcile_DriftCorrection(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err = r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.True(t, alterCalled, "drift should trigger alter")
@@ -1112,6 +1128,7 @@ func TestReconcile_DriftDetectOnlyPolicy(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err = r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.False(t, alterCalled, "detect-only policy should not call alter")
@@ -1206,7 +1223,12 @@ func TestReconcile_EventEmission_Delete(t *testing.T) {
 	user.Finalizers = []string{finalizerName}
 	user.DeletionTimestamp = &now
 
-	r := newTestReconciler(&mockService{}, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	r := newTestReconciler(&mockService{
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.UserObservation, error) {
+			return &snowflake.UserObservation{Exists: true}, nil
+		},
+	}, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 
@@ -1270,6 +1292,7 @@ func TestReconcile_UnsetTriggered(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, user, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, user, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-user", "default"))
 	require.NoError(t, err)
 	assert.Contains(t, capturedOpts.UnsetFields, "COMMENT")

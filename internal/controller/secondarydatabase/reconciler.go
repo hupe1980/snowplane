@@ -31,7 +31,6 @@ type Service interface {
 	Create(ctx context.Context, opts snowflake.CreateSecondaryDatabaseOptions) error
 	Alter(ctx context.Context, opts snowflake.AlterSecondaryDatabaseOptions) error
 	Refresh(ctx context.Context, name snowflake.AccountObjectIdentifier) error
-	Drop(ctx context.Context, name snowflake.AccountObjectIdentifier) error
 }
 
 // ServiceFactory creates a Service from a Snowflake client.
@@ -115,9 +114,6 @@ func newAdapter(sf ServiceFactory) *reconciler.BaseAdapter[*snowplanev1alpha1.Se
 			// Always refresh to keep the replica in sync with the primary.
 			return svc.Refresh(ctx, wrapper.inner.Name)
 		},
-		DropFn: reconciler.MakeDrop(func(ctx context.Context, svc Service, id snowflake.AccountObjectIdentifier) error {
-			return svc.Drop(ctx, id)
-		}),
 		ValidateImmutableFn: validateImmutableFields,
 		BuildAlterOptsFn: reconciler.MakeBuildAlterOpts(func(_ context.Context, obj *snowplanev1alpha1.SecondaryDatabase, id snowflake.AccountObjectIdentifier, obs *reconciler.Observation[*snowflake.SecondaryDatabaseObservation]) (reconciler.AlterOptions, error) {
 			opts := buildAlterOptions(obj, id, obs.Detail)

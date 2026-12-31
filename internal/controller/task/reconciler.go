@@ -7,10 +7,7 @@ import (
 	"strings"
 
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -237,164 +234,22 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.Task{},
-				".spec.databaseRef.name",
-				func(o sigs.Object) []string {
-					t, ok := o.(*snowplanev1alpha1.Task)
-					if !ok || t.Spec.DatabaseRef == nil {
-						return nil
-					}
-
-					return []string{t.Spec.DatabaseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.databaseRef.name: %w", err)
-			}
-
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.Task{},
-				".spec.schemaRef.name",
-				func(o sigs.Object) []string {
-					t, ok := o.(*snowplanev1alpha1.Task)
-					if !ok || t.Spec.SchemaRef == nil {
-						return nil
-					}
-
-					return []string{t.Spec.SchemaRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.schemaRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.TaskList{} }, ".spec.databaseRef.name", "listing tasks for database watch")),
-			)
-
-			bldr.Watches(
-				&snowplanev1alpha1.Schema{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.TaskList{} }, ".spec.schemaRef.name", "listing tasks for schema watch")),
-			)
-
-			// Warehouse ref indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.Task{},
-				".spec.warehouseRef.name",
-				func(o sigs.Object) []string {
-					t, ok := o.(*snowplanev1alpha1.Task)
-					if !ok || t.Spec.WarehouseRef == nil {
-						return nil
-					}
-
-					return []string{t.Spec.WarehouseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.warehouseRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Warehouse{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.TaskList{} }, ".spec.warehouseRef.name", "listing tasks for warehouse watch")),
-			)
-
-			// ErrorIntegration ref indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.Task{},
-				".spec.errorIntegrationRef.name",
-				func(o sigs.Object) []string {
-					t, ok := o.(*snowplanev1alpha1.Task)
-					if !ok || t.Spec.ErrorIntegrationRef == nil {
-						return nil
-					}
-
-					return []string{t.Spec.ErrorIntegrationRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.errorIntegrationRef.name: %w", err)
-			}
-
-			// SuccessIntegration ref indexer.
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.Task{},
-				".spec.successIntegrationRef.name",
-				func(o sigs.Object) []string {
-					t, ok := o.(*snowplanev1alpha1.Task)
-					if !ok || t.Spec.SuccessIntegrationRef == nil {
-						return nil
-					}
-
-					return []string{t.Spec.SuccessIntegrationRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.successIntegrationRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.QueueNotificationIntegration{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.TaskList{} }, ".spec.errorIntegrationRef.name", "listing tasks for notification integration watch")),
-			)
-
-			// FinalizeRef indexer + watch.
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.Task{},
-				".spec.finalizeRef.name",
-				func(o sigs.Object) []string {
-					t, ok := o.(*snowplanev1alpha1.Task)
-					if !ok || t.Spec.FinalizeRef == nil {
-						return nil
-					}
-
-					return []string{t.Spec.FinalizeRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.finalizeRef.name: %w", err)
-			}
-
-			// After ref indexer — collects all ref names from the predecessor list.
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.Task{},
-				".spec.after.ref.name",
-				func(o sigs.Object) []string {
-					t, ok := o.(*snowplanev1alpha1.Task)
-					if !ok {
-						return nil
-					}
-
-					var names []string
-					for _, pred := range t.Spec.After {
-						if pred.Ref != nil {
-							names = append(names, pred.Ref.Name)
-						}
-					}
-
-					return names
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.after.ref.name: %w", err)
-			}
-
-			// Watch Task CRs for finalize and after predecessor refs.
-			bldr.Watches(
-				&snowplanev1alpha1.Task{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.TaskList{} }, ".spec.finalizeRef.name", "listing tasks for finalize task watch")),
-			)
-
-			bldr.Watches(
-				&snowplanev1alpha1.Task{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.TaskList{} }, ".spec.after.ref.name", "listing tasks for after predecessor watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.WatchScope(&snowplanev1alpha1.Task{}, &snowplanev1alpha1.TaskList{},
+			refresolver.On(&snowplanev1alpha1.Warehouse{}, ".spec.warehouseRef.name", func(o *snowplanev1alpha1.Task) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.WarehouseRef)
+			}),
+			refresolver.On(&snowplanev1alpha1.QueueNotificationIntegration{}, ".spec.integrationRefs", func(o *snowplanev1alpha1.Task) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.ErrorIntegrationRef, o.Spec.SuccessIntegrationRef)
+			}),
+			refresolver.On(&snowplanev1alpha1.Task{}, ".spec.taskRefs", func(o *snowplanev1alpha1.Task) []string {
+				refs := make([]*snowplanev1alpha1.ObjectReference, 1, 1+len(o.Spec.After))
+				refs[0] = o.Spec.FinalizeRef
+				for _, pred := range o.Spec.After {
+					refs = append(refs, pred.Ref)
+				}
+				return refresolver.ReferenceKeys(o.Namespace, refs...)
+			}),
+		),
 	}
 }
 

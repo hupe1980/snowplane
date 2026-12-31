@@ -146,9 +146,10 @@ func (r *DatabaseRoleClient) Drop(ctx context.Context, name DatabaseObjectIdenti
 	return nil
 }
 
-// buildShowDatabaseRoleByIDSQL builds the SHOW DATABASE ROLES LIKE ... IN DATABASE SQL statement.
+// buildShowDatabaseRoleByIDSQL scopes discovery to the parent database. SHOW
+// DATABASE ROLES has no LIKE clause or database_name output column.
 func buildShowDatabaseRoleByIDSQL(name DatabaseObjectIdentifier) string {
-	return sqlbuilder.ShowLikeIn("DATABASE ROLES", name.Name(), "DATABASE "+sqlbuilder.QuoteIdentifier(name.DatabaseName()))
+	return "SHOW DATABASE ROLES IN DATABASE " + sqlbuilder.QuoteIdentifier(name.DatabaseName())
 }
 
 // ShowByID queries SHOW DATABASE ROLES for a specific role name.
@@ -163,7 +164,7 @@ func (r *DatabaseRoleClient) ShowByID(ctx context.Context, name DatabaseObjectId
 	}
 	defer closeRows(rows)
 
-	return scanDatabaseRoleShowOutput(rows, name.Name())
+	return scanDatabaseRoleShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a DatabaseRoleObservation.
@@ -184,15 +185,15 @@ func (r *DatabaseRoleClient) Observe(ctx context.Context, name DatabaseObjectIde
 }
 
 // scanDatabaseRoleShowOutput scans SHOW DATABASE ROLES results for a matching row.
-func scanDatabaseRoleShowOutput(rows *sql.Rows, name string) (*v1alpha1.DatabaseRoleShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.DatabaseRoleShowOutput, error) {
+func scanDatabaseRoleShowOutput(rows *sql.Rows, name DatabaseObjectIdentifier) (*v1alpha1.DatabaseRoleShowOutput, error) {
+	return ScanShowOutput(rows, name.Name(), func(m map[string]string) (*v1alpha1.DatabaseRoleShowOutput, error) {
 		grantedToRoles, _ := parseInt32(m["granted_to_roles"])
 		grantedRoles, _ := parseInt32(m["granted_database_roles"])
 
 		return &v1alpha1.DatabaseRoleShowOutput{
 			CreatedOn:      m["created_on"],
 			Name:           m["name"],
-			DatabaseName:   m["database_name"],
+			DatabaseName:   name.DatabaseName(),
 			Comment:        m["comment"],
 			Owner:          m["owner"],
 			GrantedToRoles: &grantedToRoles,

@@ -3,6 +3,7 @@ package snowflake
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -87,8 +88,10 @@ func (o *CreateSecretOptions) Validate() error {
 
 // AlterSecretOptions holds the parameters for altering a secret.
 type AlterSecretOptions struct {
-	Name       SchemaObjectIdentifier
-	SecretType SecretType
+	// CredentialVersion is acknowledgement metadata and is never part of SQL.
+	CredentialVersion string
+	Name              SchemaObjectIdentifier
+	SecretType        SecretType
 
 	// OAuth CC: OAuthScopes
 	OAuthScopes *[]string
@@ -212,7 +215,11 @@ func (sc *SecretClient) Create(ctx context.Context, opts CreateSecretOptions) er
 	}
 
 	if _, err := sc.client.Exec(ctx, sql); err != nil {
-		return fmt.Errorf("creating secret %s: %w", opts.Name, err)
+		// Preserve the acquisition conflict without exposing driver text or SQL.
+		if errors.Is(err, ErrObjectAlreadyExists) {
+			return ErrObjectAlreadyExists
+		}
+		return fmt.Errorf("creating secret %s failed, inspect restricted query history", opts.Name)
 	}
 
 	return nil
@@ -310,7 +317,7 @@ func (sc *SecretClient) Alter(ctx context.Context, opts AlterSecretOptions) erro
 
 	for _, stmt := range stmts {
 		if _, err := sc.client.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("altering secret %s: %w", opts.Name, err)
+			return fmt.Errorf("altering secret %s failed, inspect restricted query history", opts.Name)
 		}
 	}
 
@@ -354,7 +361,7 @@ func (sc *SecretClient) ShowByID(ctx context.Context, name SchemaObjectIdentifie
 	}
 	defer closeRows(rows)
 
-	return scanSecretShowOutput(rows, name.Name())
+	return scanSecretShowOutput(rows, name)
 }
 
 // Describe returns the DESCRIBE SECRET output for a specific secret.
@@ -402,8 +409,8 @@ func (sc *SecretClient) Observe(ctx context.Context, name SchemaObjectIdentifier
 }
 
 // scanSecretShowOutput scans SHOW SECRETS results for a matching row.
-func scanSecretShowOutput(rows *sql.Rows, name string) (*v1alpha1.SecretShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.SecretShowOutput, error) {
+func scanSecretShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.SecretShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.SecretShowOutput, error) {
 		return &v1alpha1.SecretShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

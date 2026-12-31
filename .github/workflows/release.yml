@@ -3,143 +3,161 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      sandbox:
+        description: Run the protected sandbox smoke test only, without publishing
+        required: true
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  ci:
+  check:
     runs-on: ubuntu-latest
+    outputs:
+      valid: ${{ steps.tag.outputs.valid }}
+      revision: ${{ steps.tag.outputs.revision }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Install just
-        uses: extractions/setup-just@v2
-
-      - name: Lint
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.10.1
-
-      - name: Unit Tests
-        run: just test
-
-      - name: Install setup-envtest
-        run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
-
-      - name: Integration Tests (envtest)
-        run: just test-integration
-
-      - name: Build
-        run: just build
-
-      - name: Verify CRDs
-        run: just verify-crds
-
-      - name: Verify Helm chart
-        run: just verify-helm
-
-  release:
-    needs: ci
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-
-      - name: Extract version
-        id: version
-        run: echo "version=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
-
-      # ── tfimport binaries ──────────────────────────────────────────
-      - name: Build tfimport binaries
+          cache: false
+      - name: Validate tag and source
+        id: tag
         run: |
-          version="${{ steps.version.outputs.version }}"
-          ldflags="-s -w"
-          platforms=(
-            "linux/amd64"
-            "linux/arm64"
-            "darwin/amd64"
-            "darwin/arm64"
-            "windows/amd64"
-          )
-          mkdir -p dist
-          for platform in "${platforms[@]}"; do
-            os="${platform%/*}"
-            arch="${platform#*/}"
-            output="dist/tfimport-${os}-${arch}"
-            if [ "$os" = "windows" ]; then
-              output="${output}.exe"
-            fi
-            echo "Building tfimport for ${os}/${arch}..."
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build \
-              -ldflags="${ldflags}" \
-              -o "$output" \
-              ./cmd/tfimport
-          done
-
-      - name: Create checksums
-        working-directory: dist
-        run: sha256sum tfimport-* > checksums.txt
-
-      # ── Docker image ───────────────────────────────────────────────
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "hupe1980/snowplane" && "$GITHUB_REF_TYPE" == tag ]]
+          revision=$(git rev-parse HEAD)
+          go run ./hack/verify-release tag "$GITHUB_REF_NAME" "$revision"
+          [[ "$(git rev-parse "$GITHUB_REF^{commit}")" == "$revision" ]]
+          git merge-base --is-ancestor HEAD origin/main
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "valid=true" >> "$GITHUB_OUTPUT"
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - uses: golangci/golangci-lint-action@8f25b365ccfb0031033010d663245469e2b1e7f7 # v10.0.0
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          version: v2.16.0
+      - run: just verify-crds verify-fieldexport-kinds verify-helm test build
+      - run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.0.0-20260311125736-37c380b7405b
+      - run: just test-integration
 
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
+  candidate:
+    needs: [check]
+    if: github.event_name == 'push' && github.ref_protected && needs.check.outputs.valid == 'true'
+    runs-on: ubuntu-latest
+    environment: release-candidate
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.stage.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=sha
+          ref: ${{ needs.check.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - run: go install sigs.k8s.io/kind@v0.33.0
+      - id: stage
+        run: bash hack/verify-release/stage.sh "$GITHUB_REF_NAME" "$(git rev-parse HEAD)"
+      - name: Verify the installed candidate
+        env:
+          DIGEST: ${{ steps.stage.outputs.digest }}
+        run: bash hack/verify-release/consumer.sh "$GITHUB_REF_NAME" "$(git rev-parse HEAD)" "$DIGEST"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/inventory.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-candidate
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
 
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+  publish:
+    needs: [check, candidate]
+    if: github.event_name == 'push' && github.ref_protected && needs.check.outputs.valid == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-candidate
+          path: dist
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Verify provenance, checksums and immutable bytes before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          REVISION: ${{ needs.check.outputs.revision }}
+        run: bash hack/verify-release/publish.sh "$GITHUB_REF_NAME" "$REVISION" "$DIGEST"
 
-      # ── GitHub Release ─────────────────────────────────────────────
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+  sandbox:
+    needs: [check]
+    if: github.event_name == 'workflow_dispatch' && inputs.sandbox && github.ref_protected && needs.check.outputs.valid == 'true'
+    runs-on: ubuntu-latest
+    environment: snowflake-sandbox
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          generate_release_notes: true
-          files: |
-            dist/tfimport-*
-            dist/checksums.txt
+          ref: ${{ needs.check.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./test/e2e/preflight
+      - name: Compile the isolated test before opening credentials
+        run: go test -tags e2e -c -o "$RUNNER_TEMP/sandbox.test" ./test/e2e
+      - name: Exercise one warehouse in the dedicated account
+        working-directory: test/e2e
+        env:
+          SNOWPLANE_E2E_OPT_IN: isolated-sandbox
+          SNOWPLANE_E2E_ACCOUNT: ${{ vars.SANDBOX_ACCOUNT }}
+          SNOWPLANE_E2E_OWNER: ${{ vars.SANDBOX_CLEANUP_OWNER }}
+          SNOWPLANE_E2E_LEDGER: ${{ runner.temp }}/effects.jsonl
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_ROLE: ${{ vars.SANDBOX_ROLE }}
+          SNOWFLAKE_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
+        run: '"$RUNNER_TEMP/sandbox.test" -test.run "^TestWarehouse_FullLifecycle$" -test.timeout 20m'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sandbox-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/effects.jsonl
+          retention-days: 7
+          if-no-files-found: warn

@@ -62,14 +62,14 @@ func (c *ImageRepositoryClient) ShowByID(ctx context.Context, name SchemaObjectI
 	}
 	defer closeRows(rows)
 
-	return scanImageRepositoryShowOutput(rows, name.Name())
+	return scanImageRepositoryShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into an ImageRepositoryObservation.
 func (c *ImageRepositoryClient) Observe(ctx context.Context, name SchemaObjectIdentifier) (*ImageRepositoryObservation, error) {
 	show, err := c.ShowByID(ctx, name)
 	if err != nil {
-		if IsObjectNotFound(err) || IsObjectNotExistOrNotAuthorized(err) {
+		if IsObjectNotFound(err) {
 			return &ImageRepositoryObservation{Exists: false}, nil
 		}
 
@@ -83,8 +83,8 @@ func (c *ImageRepositoryClient) Observe(ctx context.Context, name SchemaObjectId
 }
 
 // scanImageRepositoryShowOutput scans SHOW IMAGE REPOSITORIES results for a matching row.
-func scanImageRepositoryShowOutput(rows *sql.Rows, name string) (*v1alpha1.ImageRepositoryShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ImageRepositoryShowOutput, error) {
+func scanImageRepositoryShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.ImageRepositoryShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ImageRepositoryShowOutput, error) {
 		return &v1alpha1.ImageRepositoryShowOutput{
 			CreatedOn:     m["created_on"],
 			Name:          m["name"],

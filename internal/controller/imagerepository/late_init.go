@@ -7,7 +7,6 @@ import (
 )
 
 // lateInitialize fills nil spec fields from the observed Snowflake state.
-// Only called during adoption (adoptionPolicy=adopt, first reconcile).
 // Image repositories have no optional spec fields, so this is a no-op.
 func lateInitialize(_ *snowplanev1alpha1.ImageRepository, _ *reconciler.Observation[*snowflake.ImageRepositoryObservation]) bool {
 	return false

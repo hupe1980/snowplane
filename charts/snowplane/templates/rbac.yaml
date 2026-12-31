@@ -6,7 +6,7 @@ metadata:
     {{- include "snowplane.labels" . | nindent 4 }}
 rules:
 {{- if .Values.rbac.secrets.read }}
-# Secrets — read-only for ProviderConfig credential resolution and User secret refs.
+# Read local credential references and FieldExport targets.
 - apiGroups:
   - ""
   resources:
@@ -24,7 +24,6 @@ rules:
   - secrets
   verbs:
   - create
-  - update
   - patch
   - delete
 {{- end }}
@@ -39,10 +38,18 @@ rules:
   - watch
 {{- if .Values.rbac.configMaps.write }}
   - create
-  - update
   - patch
   - delete
 {{- end }}
+# Delegation checks the UID of an enrolled namespace.
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - list
+  - watch
 # Events — emit Kubernetes events on reconciliation.
 - apiGroups:
   - ""
@@ -108,6 +115,7 @@ rules:
   - externalvolumes
   - cortexsearchservices
   - gitrepositories
+  - dbtprojects
   - streamlits
   - saml2integrations
   - externaloauthintegrations
@@ -207,6 +215,7 @@ rules:
   - externalvolumes/status
   - cortexsearchservices/status
   - gitrepositories/status
+  - dbtprojects/status
   - streamlits/status
   - saml2integrations/status
   - externaloauthintegrations/status
@@ -301,6 +310,7 @@ rules:
   - externalvolumes/finalizers
   - cortexsearchservices/finalizers
   - gitrepositories/finalizers
+  - dbtprojects/finalizers
   - streamlits/finalizers
   - materializedviews/finalizers
   - saml2integrations/finalizers
@@ -363,7 +373,7 @@ subjects:
   name: {{ include "snowplane.serviceAccountName" . }}
   namespace: {{ .Release.Namespace }}
 ---
-# Leader election — namespace-scoped (leases only needed in controller namespace).
+# Leader election and non-expiring target reservations in the controller namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -380,6 +390,7 @@ rules:
   - get
   - create
   - update
+  - delete
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -404,9 +415,6 @@ metadata:
   name: {{ include "snowplane.fullname" . }}-viewer
   labels:
     {{- include "snowplane.labels" . | nindent 4 }}
-    rbac.snowplane.hupe1980.github.io/aggregate-to-viewer: "true"
-    # Standard Kubernetes RBAC aggregation: auto-compose into built-in view role.
-    rbac.authorization.k8s.io/aggregate-to-view: "true"
 rules:
 - apiGroups:
   - snowplane.hupe1980.github.io
@@ -455,6 +463,7 @@ rules:
   - externalvolumes
   - cortexsearchservices
   - gitrepositories
+  - dbtprojects
   - streamlits
   - saml2integrations
   - externaloauthintegrations
@@ -550,6 +559,7 @@ rules:
   - externalvolumes/status
   - cortexsearchservices/status
   - gitrepositories/status
+  - dbtprojects/status
   - streamlits/status
   - saml2integrations/status
   - externaloauthintegrations/status
@@ -597,18 +607,24 @@ rules:
   verbs:
   - get
 ---
-# Editor ClusterRole — full CRUD on all Snowplane CRDs.
+# Bind the editor role explicitly. Provider, export and raw SQL changes require separate grants.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: {{ include "snowplane.fullname" . }}-editor
   labels:
     {{- include "snowplane.labels" . | nindent 4 }}
-    rbac.snowplane.hupe1980.github.io/aggregate-to-editor: "true"
-    # Standard Kubernetes RBAC aggregation: auto-compose into built-in edit and admin roles.
-    rbac.authorization.k8s.io/aggregate-to-edit: "true"
-    rbac.authorization.k8s.io/aggregate-to-admin: "true"
 rules:
+- apiGroups:
+  - snowplane.hupe1980.github.io
+  resources:
+  - providerconfigs
+  - fieldexports
+  - sqlstatements
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups:
   - snowplane.hupe1980.github.io
   resources:
@@ -656,6 +672,7 @@ rules:
   - externalvolumes
   - cortexsearchservices
   - gitrepositories
+  - dbtprojects
   - streamlits
   - saml2integrations
   - externaloauthintegrations
@@ -678,8 +695,6 @@ rules:
   - authenticationpolicies
   - materializedviews
   - networkrules
-  - fieldexports
-  - providerconfigs
   - proceduresqls
   - procedurejavascripts
   - procedurepythons
@@ -690,7 +705,6 @@ rules:
   - functionpythons
   - functionjavas
   - functionscalas
-  - sqlstatements
   - computepools
   - externalfunctions
   - imagerepositories
@@ -755,6 +769,7 @@ rules:
   - externalvolumes/status
   - cortexsearchservices/status
   - gitrepositories/status
+  - dbtprojects/status
   - streamlits/status
   - saml2integrations/status
   - externaloauthintegrations/status

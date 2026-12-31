@@ -27,8 +27,7 @@ func TestCortexSearchService_CreateLifecycle(t *testing.T) {
 	cssK8s := "cortex-create-test"
 	sfCSS := "CORTEX_CREATE_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var created atomic.Bool
 
@@ -89,7 +88,7 @@ func TestCortexSearchService_CreateLifecycle(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.CortexSearchService
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval, "cortex search service should be cleaned up")
 }
 
@@ -103,8 +102,7 @@ func TestCortexSearchService_DeleteWithOrphanPolicy(t *testing.T) {
 	cssK8s := "cortex-orphan-test"
 	sfCSS := "CORTEX_ORPHAN_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var (
 		created atomic.Bool
@@ -150,7 +148,7 @@ func TestCortexSearchService_DeleteWithOrphanPolicy(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.CortexSearchService
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
@@ -166,8 +164,7 @@ func TestCortexSearchService_UpdateComment(t *testing.T) {
 	cssK8s := "cortex-alter-test"
 	sfCSS := "CORTEX_ALTER_TEST"
 
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 
 	var (
 		created    atomic.Bool
@@ -251,6 +248,6 @@ func TestCortexSearchService_UpdateComment(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.CortexSearchService
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }

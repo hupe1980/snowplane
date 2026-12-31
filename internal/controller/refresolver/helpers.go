@@ -257,8 +257,7 @@ func MapByFieldIndex(c client.Client, listFactory func() client.ObjectList, fiel
 
 		list := listFactory()
 		if err := c.List(ctx, list,
-			client.InNamespace(obj.GetNamespace()),
-			client.MatchingFields{fieldPath: obj.GetName()},
+			client.MatchingFields{fieldPath: client.ObjectKeyFromObject(obj).String()},
 		); err != nil {
 			logger.Error(err, logMsg)
 			return nil

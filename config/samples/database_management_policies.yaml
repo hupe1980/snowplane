@@ -1,17 +1,16 @@
-# Database with spec-level management policies and pause support.
+# Adopt an existing database. Spec edits still apply in detect-only mode.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: Database
 metadata:
-  name: staging-database
+  name: managed-database
   namespace: snowplane-system
 spec:
-  name: STAGING_DB
+  name: MANAGED_DB
   comment: "Staging environment database"
   paused: false
   managementPolicies:
     adoptionPolicy: adopt
     driftPolicy: detect-only
-    createOrAlter: true
-  deletionPolicy: Delete
+  deletionPolicy: Orphan
   providerRef:
     name: default

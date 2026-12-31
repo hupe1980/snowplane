@@ -5,7 +5,6 @@ metadata:
   name: snowplane-viewer
   labels:
     app.kubernetes.io/name: snowplane
-    rbac.authorization.k8s.io/aggregate-to-view: "true"
 rules:
 - apiGroups:
   - snowplane.hupe1980.github.io
@@ -47,6 +46,7 @@ rules:
   - externalvolumes
   - cortexsearchservices
   - gitrepositories
+  - dbtprojects
   - streamlits
   - saml2integrations
   - externaloauthintegrations
@@ -142,6 +142,7 @@ rules:
   - externalvolumes/status
   - cortexsearchservices/status
   - gitrepositories/status
+  - dbtprojects/status
   - streamlits/status
   - saml2integrations/status
   - externaloauthintegrations/status

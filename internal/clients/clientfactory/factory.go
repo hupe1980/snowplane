@@ -8,12 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
+	"maps"
+	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/hupe1980/snowplane/internal/clients/snowflake"
 	"github.com/hupe1980/snowplane/internal/metrics"
@@ -40,9 +38,6 @@ type StatsProvider interface {
 	Stats() sql.DBStats
 }
 
-// healthCheckTimeout is the maximum time allowed for a health check ping.
-const healthCheckTimeout = 5 * time.Second
-
 // ClientFactory creates and caches Snowflake clients keyed by a provider name
 // and a config hash. When the hash changes, the old client is closed and a new
 // one is created. An optional MaxSize limits the number of cached clients; when
@@ -55,29 +50,33 @@ const healthCheckTimeout = 5 * time.Second
 // LRU tracking uses container/list (doubly-linked list) with a map of
 // provider→*list.Element for O(1) touch, remove, and eviction operations.
 //
-// Connection creation is deduplicated using singleflight: when multiple
-// goroutines request the same provider concurrently, only one connection
-// attempt is made and the result is shared. This prevents thundering-herd
-// connection storms during controller restarts or bulk reconciliation.
+// Concurrent misses share a single pending request per provider and config.
+// Only the current request can publish. Rotation, eviction and shutdown
+// invalidate earlier requests even when their constructors are still running.
 type ClientFactory struct {
-	mu       sync.RWMutex
-	clients  map[string]*list.Element // provider → *list.Element (value is lruEntry)
-	lruOrder *list.List               // front = LRU (oldest), back = MRU (newest)
-	newFn    func(ctx context.Context, cfg snowflake.Config) (SnowflakeClient, error)
-	maxSize  int                // 0 = unlimited
-	idleTTL  time.Duration      // 0 = disabled (default)
-	sfGroup  singleflight.Group // deduplicates concurrent connection attempts per provider
-
-	// startupGrace is the duration after factory creation during which the
-	// readiness probe passes even when no clients are cached. This prevents
-	// the probe from failing during the initial startup window before any
-	// ProviderConfig has been reconciled and a Snowflake client cached.
-	startupGrace time.Duration
-	startTime    time.Time
+	mu           sync.RWMutex
+	clients      map[string]*list.Element // provider → *list.Element (value is lruEntry)
+	lruOrder     *list.List               // front = LRU (oldest), back = MRU (newest)
+	newFn        func(ctx context.Context, cfg snowflake.Config) (SnowflakeClient, error)
+	maxSize      int           // 0 = unlimited
+	idleTTL      time.Duration // 0 = disabled (default)
+	pending      map[string]*construction
+	closed       bool
+	allowedRoles map[string]bool
 
 	// logger for non-critical warnings (e.g. Close errors during eviction).
 	// Defaults to slog.Default() if not set.
 	logger *slog.Logger
+}
+
+// The pointer identifies a single request, including across A → B → A rotations.
+// Closing done publishes the result to all waiters.
+type construction struct {
+	hash   string
+	done   chan struct{}
+	cancel context.CancelFunc
+	client SnowflakeClient
+	err    error
 }
 
 // lruEntry is the value stored in each list.Element.
@@ -97,13 +96,36 @@ type cachedClient struct {
 func NewClientFactory() *ClientFactory {
 	return &ClientFactory{
 		clients:  make(map[string]*list.Element),
+		pending:  make(map[string]*construction),
 		lruOrder: list.New(),
 		newFn: func(_ context.Context, cfg snowflake.Config) (SnowflakeClient, error) {
 			return snowflake.NewClient(cfg)
 		},
-		startTime: time.Now(),
-		logger:    slog.Default(),
+		logger: slog.Default(),
 	}
+}
+
+// WithAllowedRoles sets the operator's uppercase role allowlist at startup.
+func (f *ClientFactory) WithAllowedRoles(roles map[string]bool) *ClientFactory {
+	f.allowedRoles = maps.Clone(roles)
+	return f
+}
+
+// ResolveRole returns the exact role to send to Snowflake. The allowlist is
+// case-insensitive, but USE ROLE quotes its argument. Use the approved
+// spelling so that a differently cased quoted role cannot be substituted.
+func (f *ClientFactory) ResolveRole(role string) (string, error) {
+	if len(f.allowedRoles) == 0 {
+		return role, nil
+	}
+	if role == "" {
+		return "", errors.New("spec.role is required when the operator restricts allowed roles")
+	}
+	canonical := strings.ToUpper(role)
+	if !f.allowedRoles[canonical] {
+		return "", fmt.Errorf("role %q is not in the allowed roles list", role)
+	}
+	return canonical, nil
 }
 
 // WithMaxSize sets the maximum number of cached clients. When exceeded,
@@ -121,15 +143,6 @@ func (f *ClientFactory) WithIdleTTL(d time.Duration) *ClientFactory {
 	return f
 }
 
-// WithStartupGrace sets the duration after factory creation during which the
-// readiness probe passes even when no clients are cached. This prevents the
-// probe from failing during the initial startup window before any ProviderConfig
-// has been reconciled. Default is 0 (no grace period).
-func (f *ClientFactory) WithStartupGrace(d time.Duration) *ClientFactory {
-	f.startupGrace = d
-	return f
-}
-
 // WithLogger sets a custom logger for non-critical warnings (e.g. Close errors
 // during eviction). Defaults to slog.Default().
 func (f *ClientFactory) WithLogger(l *slog.Logger) *ClientFactory {
@@ -139,164 +152,105 @@ func (f *ClientFactory) WithLogger(l *slog.Logger) *ClientFactory {
 
 // NewTestClientFactoryWithFn creates a ClientFactory with a custom constructor for testing.
 func NewTestClientFactoryWithFn(fn func(ctx context.Context, cfg snowflake.Config) (SnowflakeClient, error)) *ClientFactory {
-	return &ClientFactory{
-		clients:   make(map[string]*list.Element),
-		lruOrder:  list.New(),
-		newFn:     fn,
-		startTime: time.Now(),
-		logger:    slog.Default(),
-	}
+	f := NewClientFactory()
+	f.newFn = fn
+	return f
 }
 
-// GetOrCreate returns a cached client for the provider. If the config hash has
-// changed or the client has exceeded the idle TTL, the old client is closed and
-// a new one is created.
-//
-// Concurrent requests for the same provider are deduplicated via singleflight:
-// only one connection attempt proceeds while others wait and receive the same
-// result. This prevents thundering-herd connection storms during controller
-// restarts or mass reconciliation.
-func (f *ClientFactory) GetOrCreate(ctx context.Context, provider string, hash string, cfg snowflake.Config) (SnowflakeClient, error) {
-	// Fast path: check cache under read lock. This avoids the write lock and
-	// singleflight overhead for the common case (cache hit, same hash, TTL ok).
-	if c, ok := f.tryGetCached(provider, hash); ok {
-		return c, nil
-	}
-
-	// Slow path: use singleflight to deduplicate concurrent connection
-	// attempts for the same provider. The singleflight key includes the hash
-	// so that a config change doesn't share results with stale requests.
-	sfKey := provider + "\x00" + hash
-
-	v, err, _ := f.sfGroup.Do(sfKey, func() (any, error) {
-		return f.getOrCreateLocked(ctx, provider, hash, cfg)
-	})
-	if err != nil {
+// GetOrCreate returns a client for the exact provider configuration requested.
+// SQL constructors and Close can block, so both run outside the cache lock.
+func (f *ClientFactory) GetOrCreate(ctx context.Context, provider, hash string, cfg snowflake.Config) (SnowflakeClient, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	return v.(SnowflakeClient), nil //nolint:forcetypeassert // singleflight returns our type
-}
-
-// tryGetCached returns a cached client if the hash matches and TTL is valid.
-// Returns (client, true) on cache hit, (nil, false) on miss or stale entry.
-// On hit, promotes the entry to MRU position and updates lastAccess.
-func (f *ClientFactory) tryGetCached(provider, hash string) (SnowflakeClient, bool) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	elem, ok := f.clients[provider]
-	if !ok {
-		return nil, false
+	if f.closed {
+		f.mu.Unlock()
+		return nil, errors.New("client factory is closed")
 	}
 
-	entry := elem.Value.(*lruEntry)
-	if entry.cached.hash != hash {
-		return nil, false // hash changed — need creation path
-	}
-
-	now := time.Now()
-	if f.idleTTL > 0 && now.Sub(entry.cached.lastAccess) > f.idleTTL {
-		return nil, false // expired — need creation path
-	}
-
-	entry.cached.lastAccess = now
-	f.lruOrder.MoveToBack(elem) // O(1) LRU touch
-
-	return entry.cached.client, true
-}
-
-// getOrCreateLocked performs the cache-miss path under a write lock.
-// Called from within singleflight.Do, so at most one goroutine per provider
-// executes this at a time; however, the write lock is still needed to protect
-// the shared map/list from concurrent access by other providers.
-func (f *ClientFactory) getOrCreateLocked(ctx context.Context, provider, hash string, cfg snowflake.Config) (SnowflakeClient, error) {
-	f.mu.Lock()
-
-	now := time.Now()
-
-	// Double-check: another goroutine may have populated the cache between
-	// the read-lock miss and acquiring the write lock.
-	if elem, ok := f.clients[provider]; ok {
+	var stale *lruEntry
+	if elem := f.clients[provider]; elem != nil {
 		entry := elem.Value.(*lruEntry)
-		if entry.cached.hash == hash {
-			if f.idleTTL == 0 || now.Sub(entry.cached.lastAccess) <= f.idleTTL {
-				entry.cached.lastAccess = now
-				f.lruOrder.MoveToBack(elem) // O(1) touch
-				f.mu.Unlock()
-
-				return entry.cached.client, nil
-			}
-
-			// Idle too long — evict and recreate below.
-			f.closeClient(entry.cached.client, provider, "idle TTL expired")
-			f.lruOrder.Remove(elem)
-			delete(f.clients, provider)
-		} else {
-			// Hash changed — close stale client.
-			f.closeClient(entry.cached.client, provider, "config hash changed")
-			f.lruOrder.Remove(elem)
-			delete(f.clients, provider)
+		now := time.Now()
+		if entry.cached.hash == hash && (f.idleTTL <= 0 || now.Sub(entry.cached.lastAccess) <= f.idleTTL) {
+			entry.cached.lastAccess = now
+			f.lruOrder.MoveToBack(elem)
+			f.mu.Unlock()
+			return entry.cached.client, nil
 		}
+		stale = f.removeLocked(elem)
 	}
 
-	// Evict LRU client if at capacity.
-	if f.maxSize > 0 && len(f.clients) >= f.maxSize {
-		f.evictLRU()
+	if other := f.pending[provider]; other != nil {
+		if other.hash == hash {
+			f.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-other.done:
+				return other.client, other.err
+			}
+		}
+		other.cancel()
 	}
 
-	// Release the lock during the potentially slow newFn call (network I/O).
-	// This is the key optimization: other providers can be served from the
-	// cache while this connection is being established.
+	buildCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req := &construction{hash: hash, done: make(chan struct{}), cancel: cancel}
+	f.pending[provider] = req
 	f.mu.Unlock()
 
-	client, err := f.newFn(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("creating snowflake client for provider %q: %w", provider, err)
+	if stale != nil {
+		f.closeClient(stale.cached.client, provider, "configuration or TTL changed")
 	}
 
-	// Re-acquire the lock to insert the new client.
+	c, err := f.newFn(buildCtx, cfg)
+	var victim *lruEntry
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	// Check again: a concurrent eviction or close could have happened while
-	// we were creating the client without the lock.
-	if elem, ok := f.clients[provider]; ok {
-		// Another goroutine snuck in — close the duplicate we just created
-		// and use the existing one.
-		f.closeClient(client, provider, "duplicate creation race")
-
-		entry := elem.Value.(*lruEntry)
-		entry.cached.lastAccess = time.Now()
-		f.lruOrder.MoveToBack(elem)
-
-		return entry.cached.client, nil
+	if f.pending[provider] != req {
+		req.err = fmt.Errorf("provider %q invalidated during Snowflake client creation", provider)
+	} else {
+		delete(f.pending, provider)
+		switch {
+		case err != nil:
+			req.err = fmt.Errorf("creating snowflake client for provider %q: %w", provider, err)
+		case ctx.Err() != nil:
+			req.err = ctx.Err()
+		default:
+			// Check capacity at publication, when all completed builds are visible.
+			if f.maxSize > 0 && len(f.clients) >= f.maxSize {
+				victim = f.removeLocked(f.lruOrder.Front())
+			}
+			f.clients[provider] = f.lruOrder.PushBack(&lruEntry{
+				provider: provider,
+				cached:   cachedClient{client: c, hash: hash, lastAccess: time.Now()},
+			})
+			metrics.ClientPoolSize.Set(float64(len(f.clients)))
+			req.client = c
+		}
 	}
+	close(req.done)
+	f.mu.Unlock()
 
-	entry := &lruEntry{
-		provider: provider,
-		cached:   cachedClient{client: client, hash: hash, lastAccess: time.Now()},
+	// A failed constructor can return a typed nil through the interface.
+	// Only a successful constructor transfers ownership of a client.
+	if req.err != nil && err == nil && c != nil {
+		f.closeClient(c, provider, "unpublished client")
 	}
-	elem := f.lruOrder.PushBack(entry) // O(1) insert at MRU end
-	f.clients[provider] = elem
-
-	metrics.ClientPoolSize.Set(float64(len(f.clients)))
-
-	return client, nil
+	if victim != nil {
+		f.closeClient(victim.cached.client, victim.provider, "LRU eviction")
+	}
+	return req.client, req.err
 }
 
-// evictLRU closes and removes the least-recently-used client (front of list).
-// Must be called under write lock. O(1).
-func (f *ClientFactory) evictLRU() {
-	front := f.lruOrder.Front()
-	if front == nil {
-		return
-	}
-
-	entry := front.Value.(*lruEntry)
-	f.closeClient(entry.cached.client, entry.provider, "LRU eviction")
-	f.lruOrder.Remove(front)
+// removeLocked detaches an entry. The caller must close it after unlocking.
+func (f *ClientFactory) removeLocked(elem *list.Element) *lruEntry {
+	entry := f.lruOrder.Remove(elem).(*lruEntry)
 	delete(f.clients, entry.provider)
+	metrics.ClientPoolSize.Set(float64(len(f.clients)))
+	return entry
 }
 
 // closeClient closes a Snowflake client and logs any Close error at debug level.
@@ -312,18 +266,20 @@ func (f *ClientFactory) closeClient(c SnowflakeClient, provider, reason string) 
 	}
 }
 
-// Evict closes and removes the client for the given provider.
+// Evict invalidates any pending build and closes the cached client.
 func (f *ClientFactory) Evict(provider string) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if elem, ok := f.clients[provider]; ok {
-		entry := elem.Value.(*lruEntry)
-		f.closeClient(entry.cached.client, provider, "explicit eviction")
-		f.lruOrder.Remove(elem)
-		delete(f.clients, provider)
-
-		metrics.ClientPoolSize.Set(float64(len(f.clients)))
+	if active := f.pending[provider]; active != nil {
+		active.cancel()
+		delete(f.pending, provider)
+	}
+	var stale *lruEntry
+	if elem := f.clients[provider]; elem != nil {
+		stale = f.removeLocked(elem)
+	}
+	f.mu.Unlock()
+	if stale != nil {
+		f.closeClient(stale.cached.client, provider, "explicit eviction")
 	}
 }
 
@@ -342,102 +298,31 @@ func (f *ClientFactory) HasStaleHash(provider, hash string) bool {
 	return elem.Value.(*lruEntry).cached.hash != hash
 }
 
-// Close closes all cached clients.
+// Close prevents new requests, invalidates pending builds and closes cached clients.
 func (f *ClientFactory) Close() {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.closed = true
+	for _, req := range f.pending {
+		req.cancel()
+	}
+	clear(f.pending)
+	clients := f.clients
+	f.clients = nil
+	f.lruOrder.Init()
+	metrics.ClientPoolSize.Set(0)
+	f.mu.Unlock()
 
-	for name, elem := range f.clients {
+	for name, elem := range clients {
 		entry := elem.Value.(*lruEntry)
 		f.closeClient(entry.cached.client, name, "factory shutdown")
-		delete(f.clients, name)
 	}
-
-	f.lruOrder.Init() // reset list
-}
-
-// CheckHealth pings all cached Snowflake clients and returns an error if any
-// client is unreachable. It satisfies the healthz.Checker interface
-// (func(*http.Request) error) and is used as a readiness probe to verify
-// Snowflake connectivity.
-//
-// All providers are checked — a combined error is returned listing every
-// unhealthy provider, giving operators full outage visibility.
-//
-// During the startup grace period, the check passes even when no clients are
-// cached (the operator hasn't reconciled any ProviderConfig yet). After the
-// grace period, when no clients are cached, the check still passes — having
-// zero providers is a valid steady-state configuration.
-//
-// When r is nil (e.g. in tests), context.Background() is used as the base
-// context. The health check is bounded by a hardcoded 5-second timeout
-// regardless of the request context.
-func (f *ClientFactory) CheckHealth(r *http.Request) error {
-	f.mu.RLock()
-	// Snapshot under read lock to avoid holding the lock during I/O.
-	providers := make([]string, 0, len(f.clients))
-	clients := make([]SnowflakeClient, 0, len(f.clients))
-
-	for _, elem := range f.clients {
-		entry := elem.Value.(*lruEntry)
-		providers = append(providers, entry.provider)
-		clients = append(clients, entry.cached.client)
-	}
-
-	f.mu.RUnlock()
-
-	// During startup grace period, skip connectivity checks — Snowflake
-	// clients may not be cached yet.
-	if f.startupGrace > 0 && len(clients) == 0 && time.Since(f.startTime) < f.startupGrace {
-		return nil
-	}
-
-	baseCtx := context.Background()
-	if r != nil {
-		baseCtx = r.Context()
-	}
-
-	ctx, cancel := context.WithTimeout(baseCtx, healthCheckTimeout)
-	defer cancel()
-
-	// Ping all providers in parallel using errgroup. Errors are collected
-	// concurrently and joined into a single combined error.
-	var (
-		mu   sync.Mutex
-		errs []error
-	)
-
-	g, gCtx := errgroup.WithContext(ctx)
-
-	for i, c := range clients {
-		provider := providers[i]
-		client := c
-
-		g.Go(func() error {
-			if err := client.Ping(gCtx); err != nil {
-				mu.Lock()
-				errs = append(errs, fmt.Errorf("provider %q: %w", provider, err))
-				mu.Unlock()
-			}
-
-			return nil // don't cancel other pings on individual failure
-		})
-	}
-
-	_ = g.Wait() // errors are collected in errs, not returned by goroutines
-
-	if len(errs) > 0 {
-		return fmt.Errorf("snowflake connectivity check failed: %w", errors.Join(errs...))
-	}
-
-	return nil
 }
 
 // CollectDBStats publishes sql.DBStats metrics for all cached clients that
 // support the StatsProvider interface. This should be called periodically
 // (e.g., from a background ticker or alongside health checks).
 //
-// Like CheckHealth, this method snapshots clients under the read lock and
+// This method snapshots clients under the read lock and
 // then performs I/O (gauge updates) outside the lock to avoid holding the
 // lock during Prometheus operations.
 func (f *ClientFactory) CollectDBStats() {

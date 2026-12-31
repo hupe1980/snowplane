@@ -21,7 +21,7 @@ func TestBuildCreateTagSQL(t *testing.T) {
 		}
 		got, err := buildCreateTagSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE TAG IF NOT EXISTS "DB"."SCH"."MY_TAG"`, got)
+		assert.Equal(t, `CREATE TAG "DB"."SCH"."MY_TAG"`, got)
 	})
 
 	t.Run("BasicTag_CreateOrAlter", func(t *testing.T) {

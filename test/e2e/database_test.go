@@ -50,9 +50,8 @@ func TestDatabase_FullLifecycle(t *testing.T) {
 	deleteCR(t, gvrDatabase, name)
 	waitForCRDeleted(t, gvrDatabase, name)
 
-	require.Eventually(t, func() bool {
-		return !sfExists(t, "DATABASES", sfName)
-	}, defaultTimeout, defaultInterval, "database should be dropped from Snowflake")
+	require.True(t, sfExists(t, "DATABASES", sfName), "typed cleanup must retain the database")
+	require.NoError(t, liveRun.Record("retained", "databases", sfName))
 }
 
 func TestDatabase_DeleteWithOrphanPolicy(t *testing.T) {

@@ -10,7 +10,7 @@ spec:
   databaseRef:
     name: analytics-db
   schemaRef:
-    name: public-schema
+    name: raw-schema
   signature:
     - name: sales_region
       type: VARCHAR

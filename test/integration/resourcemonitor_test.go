@@ -47,7 +47,7 @@ func TestResourceMonitor_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.ResourceMonitor{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.ResourceMonitor{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -113,7 +113,7 @@ func TestResourceMonitor_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.ResourceMonitor{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.ResourceMonitor{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

@@ -7,10 +7,7 @@ import (
 	"strings"
 
 	"k8s.io/client-go/tools/record"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	sigs "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	snowplanev1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -31,7 +28,7 @@ type SnowflakeClient = clientfactory.SnowflakeClient
 
 // Service defines operations the reconciler needs against Snowflake external functions.
 type Service interface {
-	Observe(ctx context.Context, name snowflake.SchemaObjectIdentifier) (*snowflake.ExternalFunctionObservation, error)
+	Observe(ctx context.Context, name snowflake.SchemaObjectIdentifier, argTypes []string) (*snowflake.ExternalFunctionObservation, error)
 	Create(ctx context.Context, opts snowflake.CreateExternalFunctionOptions) error
 	Alter(ctx context.Context, opts snowflake.AlterExternalFunctionOptions) error
 	Drop(ctx context.Context, name snowflake.SchemaObjectIdentifier, argTypes []string) error
@@ -81,7 +78,7 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 		},
 		ObserveFn: reconciler.MakeObserve(
 			func(ctx context.Context, svc Service, id snowflake.CallableIdentifier) (*snowflake.ExternalFunctionObservation, error) {
-				return svc.Observe(ctx, id.SchemaObjectIdentifier)
+				return svc.Observe(ctx, id.SchemaObjectIdentifier, id.ArgTypes())
 			},
 			func(obs *snowflake.ExternalFunctionObservation) bool { return obs.Exists },
 		),
@@ -154,73 +151,11 @@ func newAdapter(c sigs.Client, recorder record.EventRecorder, sf ServiceFactory)
 
 			return nil
 		},
-		SetupWatchesFn: func(ctx context.Context, mgr ctrl.Manager, bldr *builder.Builder) error {
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.ExternalFunction{},
-				".spec.databaseRef.name",
-				func(o sigs.Object) []string {
-					ef, ok := o.(*snowplanev1alpha1.ExternalFunction)
-					if !ok || ef.Spec.DatabaseRef == nil {
-						return nil
-					}
-
-					return []string{ef.Spec.DatabaseRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.databaseRef.name: %w", err)
-			}
-
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.ExternalFunction{},
-				".spec.schemaRef.name",
-				func(o sigs.Object) []string {
-					ef, ok := o.(*snowplanev1alpha1.ExternalFunction)
-					if !ok || ef.Spec.SchemaRef == nil {
-						return nil
-					}
-
-					return []string{ef.Spec.SchemaRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.schemaRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.Database{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.ExternalFunctionList{} }, ".spec.databaseRef.name", "listing external functions for database watch")),
-			)
-
-			bldr.Watches(
-				&snowplanev1alpha1.Schema{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.ExternalFunctionList{} }, ".spec.schemaRef.name", "listing external functions for schema watch")),
-			)
-
-			// APIIntegrationRef index.
-			if err := mgr.GetFieldIndexer().IndexField(
-				ctx,
-				&snowplanev1alpha1.ExternalFunction{},
-				".spec.apiIntegrationRef.name",
-				func(o sigs.Object) []string {
-					ef, ok := o.(*snowplanev1alpha1.ExternalFunction)
-					if !ok || ef.Spec.APIIntegrationRef == nil {
-						return nil
-					}
-
-					return []string{ef.Spec.APIIntegrationRef.Name}
-				},
-			); err != nil {
-				return fmt.Errorf("creating field indexer for .spec.apiIntegrationRef.name: %w", err)
-			}
-
-			bldr.Watches(
-				&snowplanev1alpha1.APIIntegration{},
-				handler.EnqueueRequestsFromMapFunc(refresolver.MapByFieldIndex(c, func() sigs.ObjectList { return &snowplanev1alpha1.ExternalFunctionList{} }, ".spec.apiIntegrationRef.name", "listing external functions for API integration watch")),
-			)
-
-			return nil
-		},
+		SetupWatchesFn: refresolver.WatchScope(&snowplanev1alpha1.ExternalFunction{}, &snowplanev1alpha1.ExternalFunctionList{},
+			refresolver.On(&snowplanev1alpha1.APIIntegration{}, ".spec.apiIntegrationRef.name", func(o *snowplanev1alpha1.ExternalFunction) []string {
+				return refresolver.ReferenceKeys(o.Namespace, o.Spec.APIIntegrationRef)
+			}),
+		),
 	}
 }
 

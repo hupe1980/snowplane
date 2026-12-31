@@ -1,3 +1,4 @@
+# Requires controller.enableSQLStatement=true and explicit access to SQLStatement.
 # SQLStatement that contains destructive SQL (DROP/TRUNCATE/DELETE).
 # Requires dangerousAllowDestructive: true as a safety guard.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1

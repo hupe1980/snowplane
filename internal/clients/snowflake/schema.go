@@ -24,7 +24,7 @@ type SchemaObservation struct {
 
 // IsManagedAccess returns true if the schema has managed access enabled.
 func IsManagedAccess(o *v1alpha1.SchemaShowOutput) bool {
-	return strings.Contains(o.Options, "MANAGED ACCESS")
+	return HasOption(o.Options, "MANAGED ACCESS")
 }
 
 // SchemaParameters contains relevant schema parameters from SHOW PARAMETERS IN SCHEMA.
@@ -55,7 +55,7 @@ type CreateSchemaOptions struct {
 	TraceLevel                 *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER SCHEMA instead of
-	// CREATE SCHEMA IF NOT EXISTS. Requires Snowflake support.
+	// CREATE SCHEMA. Requires Snowflake support.
 	UseCreateOrAlter bool
 }
 
@@ -302,7 +302,7 @@ func (s *SchemaClient) ShowByID(ctx context.Context, name DatabaseObjectIdentifi
 	}
 	defer closeRows(rows)
 
-	return scanSchemaShowOutput(rows, name.Name())
+	return scanSchemaShowOutput(rows, name)
 }
 
 // buildShowSchemaParametersSQL builds the SHOW PARAMETERS IN SCHEMA SQL statement.
@@ -349,8 +349,8 @@ func (s *SchemaClient) Observe(ctx context.Context, name DatabaseObjectIdentifie
 }
 
 // scanSchemaShowOutput scans SHOW SCHEMAS results for a matching row.
-func scanSchemaShowOutput(rows *sql.Rows, name string) (*v1alpha1.SchemaShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.SchemaShowOutput, error) {
+func scanSchemaShowOutput(rows *sql.Rows, name DatabaseObjectIdentifier) (*v1alpha1.SchemaShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.SchemaShowOutput, error) {
 		rt, _ := parseInt32(m["retention_time"])
 
 		return &v1alpha1.SchemaShowOutput{
@@ -393,4 +393,14 @@ func scanSchemaParameters(rows *sql.Rows) (*SchemaParameters, error) {
 			params.TraceLevel = val
 		}
 	})
+}
+
+// HasOption checks complete option tokens as returned by SHOW DATABASES and SHOW SCHEMAS.
+func HasOption(options, option string) bool {
+	for v := range strings.SplitSeq(options, ",") {
+		if strings.TrimSpace(v) == option {
+			return true
+		}
+	}
+	return false
 }

@@ -1,431 +1,148 @@
 package snowplane_test
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
-// repoRoot returns the repository root by locating go.mod.
-func repoRoot(t *testing.T) string {
+const apiGroup = "snowplane.hupe1980.github.io"
+
+// Use the generated names. Pluralizing Go types disagrees with controller-gen
+// for names such as StorageIntegrationAWS.
+func registeredCRDPlurals(t *testing.T) []string {
 	t.Helper()
-
-	dir, err := os.Getwd()
+	files, err := filepath.Glob(filepath.Join("..", "..", "config", "crd", "bases", apiGroup+"_*.yaml"))
 	require.NoError(t, err)
-
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
+	require.NotEmpty(t, files)
+	plurals := make([]string, 0, len(files))
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var crd struct {
+			Spec struct {
+				Names struct{ Plural string }
+			}
 		}
-
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not find repository root (go.mod)")
-		}
-
-		dir = parent
+		require.NoError(t, yaml.Unmarshal(raw, &crd))
+		require.NotEmpty(t, crd.Spec.Names.Plural, path)
+		plurals = append(plurals, crd.Spec.Names.Plural)
 	}
-}
-
-// registeredCRDPlurals returns the set of plural resource names for all
-// CRD types registered with the snowplane v1alpha1 scheme.
-// It reads the actual CRD YAML files in config/crd/bases/ to obtain the
-// authoritative plural names, rather than relying on flect which can
-// disagree with controller-gen for edge cases (e.g. "aws" → "awses").
-func registeredCRDPlurals(t *testing.T) map[string]bool {
-	t.Helper()
-
-	root := repoRoot(t)
-	crdDir := filepath.Join(root, "config", "crd", "bases")
-
-	entries, err := os.ReadDir(crdDir)
-	require.NoError(t, err)
-
-	pluralRE := regexp.MustCompile(`(?m)^\s+plural:\s+(\S+)`)
-
-	plurals := make(map[string]bool)
-
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
-			continue
-		}
-
-		// Only consider CRDs under our API group.
-		if !strings.HasPrefix(entry.Name(), "snowplane.hupe1980.github.io_") {
-			continue
-		}
-
-		data, err := os.ReadFile(filepath.Join(crdDir, entry.Name()))
-		require.NoError(t, err, "reading CRD file %s", entry.Name())
-
-		m := pluralRE.FindSubmatch(data)
-		require.NotNil(t, m, "no plural: field found in CRD %s", entry.Name())
-
-		plurals[string(m[1])] = true
-	}
-
-	require.NotEmpty(t, plurals, "no CRD plurals found in %s", crdDir)
-
 	return plurals
 }
 
-// parseRBACResources extracts all resource names under the snowplane apiGroup
-// from the RBAC template file. It tracks base, /status, and /finalizers entries.
-func parseRBACResources(t *testing.T, rbacPath string) map[string]map[string]bool {
+func helmClusterRoles(t *testing.T, flags ...string) map[string]rbacv1.ClusterRole {
 	t.Helper()
-
-	data, err := os.ReadFile(rbacPath)
-	require.NoError(t, err)
-
-	resources := make(map[string]map[string]bool)
-
-	lines := strings.Split(string(data), "\n")
-	resourceLineRE := regexp.MustCompile(`^\s+-\s+(\S+)\s*$`)
-
-	// State machine: look for snowplane apiGroup blocks only.
-	inSnowplaneBlock := false
-	inResources := false
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// Detect apiGroup lines.
-		if trimmed == "- snowplane.hupe1980.github.io" {
-			inSnowplaneBlock = true
-			inResources = false
-			continue
-		}
-
-		// Non-snowplane apiGroup resets our context.
-		if strings.HasPrefix(trimmed, "- ") && strings.Contains(trimmed, ".") && !strings.Contains(trimmed, "snowplane") {
-			inSnowplaneBlock = false
-			inResources = false
-			continue
-		}
-
-		if !inSnowplaneBlock {
-			continue
-		}
-
-		if trimmed == "resources:" {
-			inResources = true
-			continue
-		}
-
-		// "verbs:" ends the resource list.
-		if trimmed == "verbs:" {
-			inResources = false
-			inSnowplaneBlock = false
-			continue
-		}
-
-		if inResources {
-			m := resourceLineRE.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-
-			res := m[1]
-			subResource := "base"
-
-			parts := strings.SplitN(res, "/", 2)
-			if len(parts) == 2 {
-				res = parts[0]
-				subResource = parts[1]
-			}
-
-			if resources[res] == nil {
-				resources[res] = make(map[string]bool)
-			}
-
-			resources[res][subResource] = true
-		}
-	}
-
-	return resources
-}
-
-// TestRBACCoversAllCRDs verifies that every CRD type registered in the
-// snowplane v1alpha1 scheme has corresponding RBAC entries in the Helm chart.
-// This prevents the common mistake of adding a new CRD without updating rbac.yaml.
-func TestRBACCoversAllCRDs(t *testing.T) {
-	t.Parallel()
-
-	root := repoRoot(t)
-	rbacPath := filepath.Join(root, "charts", "snowplane", "templates", "rbac.yaml")
-
-	crdPlurals := registeredCRDPlurals(t)
-	rbacResources := parseRBACResources(t, rbacPath)
-
-	for plural := range crdPlurals {
-		t.Run(plural, func(t *testing.T) {
-			t.Parallel()
-
-			rbac, ok := rbacResources[plural]
-			if !ok {
-				assert.Fail(t, "CRD resource missing from RBAC",
-					"CRD %q is registered in the scheme but has no entry in rbac.yaml."+
-						" Add it to all ClusterRole resource lists (resources, /status, /finalizers).",
-					plural)
-
-				return
-			}
-
-			assert.True(t, rbac["base"],
-				"CRD %q is missing from the main resources list in rbac.yaml", plural)
-			assert.True(t, rbac["status"],
-				"CRD %q/status is missing from rbac.yaml", plural)
-			assert.True(t, rbac["finalizers"],
-				"CRD %q/finalizers is missing from rbac.yaml", plural)
-		})
-	}
-}
-
-// TestRBACNoOrphanedEntries verifies that every snowplane resource in the RBAC
-// template is registered in the scheme. Catches stale entries after CRD removal.
-func TestRBACNoOrphanedEntries(t *testing.T) {
-	t.Parallel()
-
-	root := repoRoot(t)
-	rbacPath := filepath.Join(root, "charts", "snowplane", "templates", "rbac.yaml")
-
-	crdPlurals := registeredCRDPlurals(t)
-	rbacResources := parseRBACResources(t, rbacPath)
-
-	for res := range rbacResources {
-		if !crdPlurals[res] {
-			assert.Fail(t, "Orphaned RBAC entry",
-				"Resource %q is in rbac.yaml under the snowplane apiGroup but not registered in the scheme. "+
-					"Remove it if the CRD no longer exists.", res)
-		}
-	}
-}
-
-// TestRBACConsistentAcrossRoles verifies that the viewer and editor roles
-// contain the same set of snowplane CRD resources as the main operator ClusterRole.
-func TestRBACConsistentAcrossRoles(t *testing.T) {
-	t.Parallel()
-
-	root := repoRoot(t)
-	rbacPath := filepath.Join(root, "charts", "snowplane", "templates", "rbac.yaml")
-
-	data, err := os.ReadFile(rbacPath)
-	require.NoError(t, err)
-
-	// Split YAML documents on "---".
-	content := string(data)
-	docs := strings.Split(content, "---")
-
-	type roleResources struct {
-		name      string
-		resources map[string]bool
-	}
-
-	var roles []roleResources
-
-	resourceLineRE := regexp.MustCompile(`^\s+-\s+(\S+)\s*$`)
-
-	for _, doc := range docs {
-		if !strings.Contains(doc, "kind: ClusterRole") {
-			continue
-		}
-
-		var name string
-
-		switch {
-		case strings.Contains(doc, "-viewer"):
-			name = "viewer"
-		case strings.Contains(doc, "-editor"):
-			name = "editor"
-		default:
-			name = "operator"
-		}
-
-		// Only collect resources under the snowplane apiGroup.
-		resources := make(map[string]bool)
-		inSnowplane := false
-		inResources := false
-
-		for _, line := range strings.Split(doc, "\n") {
-			trimmed := strings.TrimSpace(line)
-
-			if trimmed == "- snowplane.hupe1980.github.io" {
-				inSnowplane = true
-				inResources = false
-				continue
-			}
-
-			if !inSnowplane {
-				continue
-			}
-
-			if trimmed == "resources:" {
-				inResources = true
-				continue
-			}
-
-			if trimmed == "verbs:" {
-				inResources = false
-				inSnowplane = false
-				continue
-			}
-
-			if inResources {
-				m := resourceLineRE.FindStringSubmatch(line)
-				if m == nil {
-					continue
-				}
-
-				res := m[1]
-				if !strings.Contains(res, "/") {
-					resources[res] = true
-				}
-			}
-		}
-
-		if len(resources) > 0 {
-			roles = append(roles, roleResources{name: name, resources: resources})
-		}
-	}
-
-	require.GreaterOrEqual(t, len(roles), 3,
-		"Expected at least 3 ClusterRoles (operator, viewer, editor)")
-
-	var operatorRes map[string]bool
-
-	for _, r := range roles {
-		if r.name == "operator" {
-			operatorRes = r.resources
+	manifests := helmTemplateShow(t, "rbac.yaml", flags...)
+	decode := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifests), 4096)
+	roles := make(map[string]rbacv1.ClusterRole)
+	for {
+		var role rbacv1.ClusterRole
+		err := decode.Decode(&role)
+		if errors.Is(err, io.EOF) {
 			break
 		}
-	}
-
-	require.NotNil(t, operatorRes, "Operator ClusterRole not found")
-
-	for _, r := range roles {
-		if r.name == "operator" {
-			continue
-		}
-
-		for res := range operatorRes {
-			assert.True(t, r.resources[res],
-				"Resource %q is in the operator ClusterRole but missing from the %s ClusterRole",
-				res, r.name)
-		}
-
-		for res := range r.resources {
-			assert.True(t, operatorRes[res],
-				"Resource %q is in the %s ClusterRole but missing from the operator ClusterRole",
-				res, r.name)
+		require.NoError(t, err)
+		if role.Kind == "ClusterRole" {
+			require.NotContains(t, roles, role.Name)
+			roles[role.Name] = role
 		}
 	}
+	require.Len(t, roles, 3)
+	return roles
 }
 
-// --------------------------------------------------------------------------
-// Kustomize RBAC sync tests
-// --------------------------------------------------------------------------
-
-// TestKustomizeRBACCoversAllCRDs verifies that the kustomize role.yaml contains
-// every CRD type registered in the scheme. This prevents the common mistake of
-// adding a new CRD and only updating the Helm chart RBAC, leaving kustomize stale.
-func TestKustomizeRBACCoversAllCRDs(t *testing.T) {
-	t.Parallel()
-
-	root := repoRoot(t)
-	rolePath := filepath.Join(root, "config", "rbac", "role.yaml")
-
-	crdPlurals := registeredCRDPlurals(t)
-	rbacResources := parseRBACResources(t, rolePath)
-
-	for plural := range crdPlurals {
-		t.Run(plural, func(t *testing.T) {
-			t.Parallel()
-
-			rbac, ok := rbacResources[plural]
-			if !ok {
-				assert.Fail(t, "CRD resource missing from kustomize RBAC",
-					"CRD %q is registered in the scheme but has no entry in config/rbac/role.yaml."+
-						" Add it to all three sections (resources, /status, /finalizers).",
-					plural)
-				return
-			}
-			assert.True(t, rbac["base"],
-				"CRD %q is missing from the main resources list in config/rbac/role.yaml", plural)
-			assert.True(t, rbac["status"],
-				"CRD %q/status is missing from config/rbac/role.yaml", plural)
-			assert.True(t, rbac["finalizers"],
-				"CRD %q/finalizers is missing from config/rbac/role.yaml", plural)
-		})
-	}
-}
-
-// TestKustomizeEditorViewerCoverAllCRDs verifies that the kustomize
-// role_editor.yaml and role_viewer.yaml contain every CRD type registered
-// in the scheme.
-func TestKustomizeEditorViewerCoverAllCRDs(t *testing.T) {
-	t.Parallel()
-
-	root := repoRoot(t)
-	crdPlurals := registeredCRDPlurals(t)
-
-	files := []struct {
-		name string
-		path string
-	}{
-		{"editor", filepath.Join(root, "config", "rbac", "role_editor.yaml")},
-		{"viewer", filepath.Join(root, "config", "rbac", "role_viewer.yaml")},
-	}
-
-	for _, f := range files {
-		f := f
-		t.Run(f.name, func(t *testing.T) {
-			t.Parallel()
-			rbacResources := parseRBACResources(t, f.path)
-			for plural := range crdPlurals {
-				rbac, ok := rbacResources[plural]
-				if !ok {
-					assert.Fail(t, "CRD resource missing from kustomize "+f.name+" role",
-						"CRD %q is registered in the scheme but has no entry in config/rbac/%s."+
-							" Add it to resources and /status sections.",
-						plural, filepath.Base(f.path))
-					continue
+func permissions(role rbacv1.ClusterRole, group string) map[string][]string {
+	verbs := make(map[string][]string)
+	for _, rule := range role.Rules {
+		for _, g := range rule.APIGroups {
+			if g == group || g == "*" {
+				for _, resource := range rule.Resources {
+					verbs[resource] = append(verbs[resource], rule.Verbs...)
 				}
-				assert.True(t, rbac["base"],
-					"CRD %q is missing from the main resources list in %s", plural, f.name)
-				assert.True(t, rbac["status"],
-					"CRD %q/status is missing from %s", plural, f.name)
+			}
+		}
+	}
+	return verbs
+}
+
+func TestRBAC(t *testing.T) {
+	plurals := registeredCRDPlurals(t)
+	helm := helmClusterRoles(t)
+	for _, tc := range []struct {
+		name, file string
+	}{
+		{"snowplane", "role.yaml"},
+		{"snowplane-editor", "role_editor.yaml"},
+		{"snowplane-viewer", "role_viewer.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("..", "..", "config", "rbac", tc.file))
+			require.NoError(t, err)
+			var standalone rbacv1.ClusterRole
+			require.NoError(t, yaml.UnmarshalStrict(raw, &standalone))
+			require.Contains(t, helm, tc.name)
+			read := []string{"get", "list", "watch"}
+			edit := []string{"get", "list", "watch", "create", "update", "patch", "delete"}
+			want := map[string][]string{}
+			for _, resource := range plurals {
+				want[resource] = read
+				want[resource+"/status"] = []string{"get"}
+				switch tc.name {
+				case "snowplane":
+					want[resource] = edit
+					want[resource+"/status"] = []string{"get", "patch", "update"}
+					want[resource+"/finalizers"] = []string{"update"}
+				case "snowplane-editor":
+					switch resource {
+					case "sqlstatements", "providerconfigs", "fieldexports":
+						// These need a separate explicit grant.
+					default:
+						want[resource] = edit
+					}
+				}
+			}
+			for source, role := range map[string]rbacv1.ClusterRole{"helm": helm[tc.name], "standalone": standalone} {
+				t.Run(source, func(t *testing.T) {
+					for label := range role.Labels {
+						assert.NotContains(t, label, "rbac.authorization.k8s.io/aggregate-to-")
+					}
+					actual := permissions(role, apiGroup)
+					assert.Len(t, actual, len(want))
+					for name, verbs := range want {
+						assert.ElementsMatch(t, verbs, actual[name], name)
+					}
+					core := permissions(role, "")
+					if tc.name == "snowplane" {
+						assert.Empty(t, permissions(role, "coordination.k8s.io"), "leader election must be namespaced")
+						for _, name := range []string{"secrets", "configmaps", "namespaces"} {
+							assert.ElementsMatch(t, read, core[name], name)
+						}
+					} else {
+						assert.Empty(t, core)
+					}
+				})
 			}
 		})
 	}
 }
 
-// TestKustomizeRBACMatchesHelmRBAC verifies that the kustomize and Helm RBAC
-// files contain the same set of snowplane resources. This catches drift between
-// the two deployment paths.
-func TestKustomizeRBACMatchesHelmRBAC(t *testing.T) {
-	t.Parallel()
+func TestSecretAndConfigMapRBAC(t *testing.T) {
+	const disable = "rbac.secrets.read=false"
+	core := permissions(helmClusterRoles(t, disable)["snowplane"], "")
+	assert.NotContains(t, core, "secrets")
+	assert.Contains(t, helmTemplateShow(t, "deployment.yaml", disable), "--watch-secrets=false")
 
-	root := repoRoot(t)
-	helmPath := filepath.Join(root, "charts", "snowplane", "templates", "rbac.yaml")
-	kustomizePath := filepath.Join(root, "config", "rbac", "role.yaml")
-
-	helmResources := parseRBACResources(t, helmPath)
-	kustomizeResources := parseRBACResources(t, kustomizePath)
-
-	// Every Helm resource must be in kustomize
-	for res := range helmResources {
-		assert.Contains(t, kustomizeResources, res,
-			"Resource %q is in Helm rbac.yaml but missing from kustomize role.yaml", res)
-	}
-
-	// Every kustomize resource must be in Helm
-	for res := range kustomizeResources {
-		assert.Contains(t, helmResources, res,
-			"Resource %q is in kustomize role.yaml but missing from Helm rbac.yaml", res)
+	core = permissions(helmClusterRoles(t, "rbac.secrets.write=true", "rbac.configMaps.write=true")["snowplane"], "")
+	for _, name := range []string{"secrets", "configmaps"} {
+		assert.ElementsMatch(t, []string{"get", "list", "watch", "create", "patch", "delete"}, core[name], name)
 	}
 }

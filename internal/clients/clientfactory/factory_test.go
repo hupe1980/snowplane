@@ -40,14 +40,6 @@ func (f *fakeClient) WithRole(_ context.Context, _ string) (*snowflake.Client, f
 	return nil, func(context.Context) {}, fmt.Errorf("fake: no real connection")
 }
 
-type unhealthyFakeClient struct {
-	fakeClient
-}
-
-func (u *unhealthyFakeClient) Ping(_ context.Context) error {
-	return errors.New("connection refused")
-}
-
 func newFakeFactory() (*ClientFactory, *[]*fakeClient) {
 	created := make([]*fakeClient, 0)
 	factory := NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (SnowflakeClient, error) {
@@ -167,79 +159,6 @@ func TestClose(t *testing.T) {
 	for i, c := range *created {
 		assert.True(t, c.closed.Load(), "client %d should be closed", i)
 	}
-}
-
-func TestCheckHealth_NoClients(t *testing.T) {
-	t.Parallel()
-	factory, _ := newFakeFactory()
-	defer factory.Close()
-
-	// No clients cached — health check should pass.
-	err := factory.CheckHealth(nil)
-	assert.NoError(t, err)
-}
-
-func TestCheckHealth_AllHealthy(t *testing.T) {
-	t.Parallel()
-	factory, _ := newFakeFactory()
-	defer factory.Close()
-
-	_, err := factory.GetOrCreate(context.Background(), "a", "h1", snowflake.Config{})
-	require.NoError(t, err)
-
-	_, err = factory.GetOrCreate(context.Background(), "b", "h2", snowflake.Config{})
-	require.NoError(t, err)
-
-	// Both fakeClients return nil from Ping — health check should pass.
-	err = factory.CheckHealth(nil)
-	assert.NoError(t, err)
-}
-
-func TestCheckHealth_OneUnhealthy(t *testing.T) {
-	t.Parallel()
-
-	callCount := 0
-	factory := NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (SnowflakeClient, error) {
-		callCount++
-		if callCount == 2 {
-			return &unhealthyFakeClient{}, nil
-		}
-
-		return &fakeClient{}, nil
-	})
-	defer factory.Close()
-
-	_, err := factory.GetOrCreate(context.Background(), "healthy", "h1", snowflake.Config{})
-	require.NoError(t, err)
-
-	_, err = factory.GetOrCreate(context.Background(), "unhealthy", "h2", snowflake.Config{})
-	require.NoError(t, err)
-
-	err = factory.CheckHealth(nil)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "connectivity check failed")
-	assert.Contains(t, err.Error(), "unhealthy")
-}
-
-func TestCheckHealth_MultipleUnhealthy(t *testing.T) {
-	t.Parallel()
-
-	factory := NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (SnowflakeClient, error) {
-		return &unhealthyFakeClient{}, nil
-	})
-	defer factory.Close()
-
-	_, err := factory.GetOrCreate(context.Background(), "sick-a", "h1", snowflake.Config{})
-	require.NoError(t, err)
-
-	_, err = factory.GetOrCreate(context.Background(), "sick-b", "h2", snowflake.Config{})
-	require.NoError(t, err)
-
-	err = factory.CheckHealth(nil)
-	assert.Error(t, err)
-	// Both providers should appear in the error message.
-	assert.Contains(t, err.Error(), "sick-a")
-	assert.Contains(t, err.Error(), "sick-b")
 }
 
 // --------------------------------------------------------------------------
@@ -382,53 +301,6 @@ func TestGetOrCreate_IdleTTL_Zero_NeverExpires(t *testing.T) {
 	// Should reuse the same client — only 1 created.
 	assert.Len(t, *created, 1)
 	assert.False(t, (*created)[0].closed.Load())
-}
-
-// ---------------------------------------------------------------------------
-// Tests: Startup grace period
-// ---------------------------------------------------------------------------
-
-func TestCheckHealth_StartupGrace_PassesWhenNoClients(t *testing.T) {
-	t.Parallel()
-
-	factory, _ := newFakeFactory()
-	factory.WithStartupGrace(10 * time.Minute) // long grace — should pass
-	defer factory.Close()
-
-	// No clients cached — within grace period, should pass.
-	err := factory.CheckHealth(nil)
-	assert.NoError(t, err)
-}
-
-func TestCheckHealth_StartupGrace_ChecksAfterGraceExpires(t *testing.T) {
-	t.Parallel()
-
-	factory, _ := newFakeFactory()
-	factory.startupGrace = 1 * time.Nanosecond // effectively expired immediately
-	factory.startTime = time.Now().Add(-time.Second)
-	defer factory.Close()
-
-	// No clients cached, grace expired — should still pass (zero providers is valid).
-	err := factory.CheckHealth(nil)
-	assert.NoError(t, err)
-}
-
-func TestCheckHealth_StartupGrace_FailsWithUnhealthyClient(t *testing.T) {
-	t.Parallel()
-
-	factory := NewTestClientFactoryWithFn(func(_ context.Context, _ snowflake.Config) (SnowflakeClient, error) {
-		return &unhealthyFakeClient{}, nil
-	})
-	factory.WithStartupGrace(10 * time.Minute) // within grace
-	defer factory.Close()
-
-	// Add an unhealthy client — grace period doesn't protect when clients exist.
-	_, err := factory.GetOrCreate(context.Background(), "sick", "h1", snowflake.Config{})
-	require.NoError(t, err)
-
-	err = factory.CheckHealth(nil)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "connectivity check failed")
 }
 
 // ---------------------------------------------------------------------------

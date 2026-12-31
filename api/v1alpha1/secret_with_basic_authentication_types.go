@@ -54,10 +54,8 @@ type SecretWithBasicAuthenticationSpec struct {
 	// +kubebuilder:validation:MaxLength=255
 	Username string `json:"username"`
 
-	// Password for basic authentication.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=255
-	Password string `json:"password"` //nolint:gosec // G117: not a credential leak
+	// PasswordRef selects a nonempty UTF-8 value from a Secret in the same namespace.
+	PasswordRef SecretKeyReference `json:"passwordRef"`
 
 	// Comment for the secret.
 	// +optional
@@ -68,7 +66,9 @@ type SecretWithBasicAuthenticationSpec struct {
 // SecretWithBasicAuthenticationStatus defines the observed state of a Snowflake Secret
 // with basic authentication.
 type SecretWithBasicAuthenticationStatus struct {
-	CommonStatus `json:",inline"`
+	// CredentialVersion records the last applied Kubernetes Secret UID and resourceVersion.
+	CredentialVersion string `json:"credentialVersion,omitempty"`
+	CommonStatus      `json:",inline"`
 
 	// Observed database name (resolved from ref or spec).
 	// +optional

@@ -125,10 +125,6 @@ func buildMaskingPolicyReferencesSQL(tableName string) string {
 func (c *MaskingPolicyApplicationClient) Observe(ctx context.Context, id MaskingPolicyApplicationIdentifier) (*MaskingPolicyApplicationObservation, error) {
 	rows, err := c.client.Query(ctx, buildMaskingPolicyReferencesSQL(id.TableName))
 	if err != nil {
-		if IsObjectNotExistOrNotAuthorized(err) || IsSQLCompilationError(err) {
-			return &MaskingPolicyApplicationObservation{Exists: false}, nil
-		}
-
 		return nil, fmt.Errorf("observing masking policy application %s: %w", id, err)
 	}
 	defer closeRows(rows)

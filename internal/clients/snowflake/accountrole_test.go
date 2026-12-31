@@ -21,7 +21,7 @@ func TestBuildCreateAccountRoleSQL(t *testing.T) {
 		}
 		got, err := buildCreateAccountRoleSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE ROLE IF NOT EXISTS "DATA_ENGINEER"`, got)
+		assert.Equal(t, `CREATE ROLE "DATA_ENGINEER"`, got)
 	})
 
 	t.Run("WithComment", func(t *testing.T) {
@@ -33,7 +33,7 @@ func TestBuildCreateAccountRoleSQL(t *testing.T) {
 		}
 		got, err := buildCreateAccountRoleSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE ROLE IF NOT EXISTS "DATA_ENGINEER" COMMENT = 'Engineering team role'`, got)
+		assert.Equal(t, `CREATE ROLE "DATA_ENGINEER" COMMENT = 'Engineering team role'`, got)
 	})
 
 	t.Run("CommentWithQuotes", func(t *testing.T) {
@@ -45,7 +45,7 @@ func TestBuildCreateAccountRoleSQL(t *testing.T) {
 		}
 		got, err := buildCreateAccountRoleSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE ROLE IF NOT EXISTS "BOBS_ROLE" COMMENT = 'Bob''s role'`, got)
+		assert.Equal(t, `CREATE ROLE "BOBS_ROLE" COMMENT = 'Bob''s role'`, got)
 	})
 }
 

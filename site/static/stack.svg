@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 590 504" fill="none">
+<title>Snowplane reconciliation stack</title>
+<defs>
+ <linearGradient id="blue" x1="0" x2="1" y2="1"><stop stop-color="#5a9cff"/><stop offset=".48" stop-color="#2865ff"/><stop offset="1" stop-color="#1533d8"/></linearGradient>
+ <linearGradient id="edge"><stop stop-color="#1d60f7"/><stop offset=".47" stop-color="#113bd4"/><stop offset=".5" stop-color="#274eed"/><stop offset=".53" stop-color="#152dbc"/><stop offset="1" stop-color="#122eb5"/></linearGradient>
+ <linearGradient id="glass" x1="0" x2=".74" y2="1"><stop stop-color="#f6fdff"/><stop offset=".58" stop-color="#bddeff"/><stop offset="1" stop-color="#eefbff"/></linearGradient>
+ <linearGradient id="ice"><stop stop-color="#98dbff"/><stop offset=".48" stop-color="#70a9ff"/><stop offset=".5" stop-color="#cef0ff"/><stop offset=".52" stop-color="#6498fd"/><stop offset="1" stop-color="#a7dbff"/></linearGradient>
+ <linearGradient id="aqua" x1=".2" y1="0" x2=".8" y2="1"><stop stop-color="#9ef3ff"/><stop offset=".48" stop-color="#3fcfff"/><stop offset="1" stop-color="#1194ec"/></linearGradient>
+ <linearGradient id="sea"><stop stop-color="#00b5f7"/><stop offset=".48" stop-color="#1176e5"/><stop offset=".5" stop-color="#44c7ff"/><stop offset=".52" stop-color="#1463dc"/><stop offset="1" stop-color="#1189df"/></linearGradient>
+ <filter id="shadow" x="-60%" y="-70%" width="220%" height="250%"><feGaussianBlur stdDeviation="15"/></filter>
+ <pattern id="grid" width="86" height="48" patternUnits="userSpaceOnUse"><path d="M0 0 86 48M0 48 86 0" stroke="#629bfc" stroke-width=".8" opacity=".38"/></pattern>
+ <radialGradient id="fade"><stop stop-color="white"/><stop offset=".6" stop-color="white"/><stop offset="1"/></radialGradient>
+ <mask id="trim"><ellipse cx="295" cy="250" rx="301" ry="252" fill="url(#fade)"/></mask>
+ <path id="tile" d="M-145-10-17-82Q0-91 17-82L145-10Q163 0 145 10L17 82Q0 91-17 82L-145 10Q-163 0-145-10Z"/>
+ <path id="wall" d="M-154 0v17q0 5 9 10L-17 99q17 9 34 0L145 27q9-5 9-10V0z"/>
+ <g id="cube" stroke-linejoin="round" stroke-width="1">
+ <path d="m0-19 18 10L0 1-18-9z" fill="#fff" stroke="#91bdf7"/>
+ <path d="M0 1-18-9v20L0 21Z" fill="#dbeefe" stroke="#80b1fc"/>
+ <path d="M0 1 18-9v20L0 21Z" fill="url(#ice)" stroke="#6494eb"/>
+ </g>
+ <g id="joint"><circle r="6" fill="#fff" stroke="#2868ff" stroke-width="1.5"/><circle r="2.4" fill="#266afb"/></g>
+ <g id="spoke" stroke="#fff" stroke-linecap="round"><path d="M0-12V-83" stroke-width="9"/><path d="M-6-73H6" stroke-width="4"/></g>
+ <path id="flake" d="M0 12V76M-24 47 0 25 24 47"/>
+ <g id="lights" stroke="#bafcff" stroke-linecap="round" stroke-width="3"><path d="m-127 30 4 2m4 2 4 2m4 2 4 2"/></g>
+</defs>
+<g mask="url(#trim)">
+ <path fill="url(#grid)" d="M0 0H590V504H0z"/>
+ <g fill="#6dacff" opacity=".5"><circle cx="86" cy="96" r="2.4"/><circle cx="516" cy="144" r="3"/><circle cx="129" cy="408" r="2.6"/><circle cx="473" cy="408" r="2.6"/><circle cx="215" cy="24" r="2.3"/></g>
+</g>
+<g stroke="#76a8fb" stroke-width="1.5" stroke-dasharray="4 5"><path d="m69 175 91 51M465 174l56 32v110l-91 51M186 363l-96-54v-67m383 70 66 37M307 120l100-56 58 33"/></g>
+<path d="M72 266v28l91 51 84-47m124-87 92 52 68-38v-35m-75 129v55l-87 49" stroke="#3268ed" stroke-width="1.6"/>
+<g transform="translate(302 350)">
+ <use xlink:href="#tile" fill="#2c69ec" opacity=".32" transform="translate(0 29) scale(1.05)" filter="url(#shadow)"/>
+ <use xlink:href="#wall" fill="url(#sea)"/>
+ <use xlink:href="#tile" fill="url(#aqua)" stroke="#76dfff" stroke-width="1.4"/>
+ <use xlink:href="#tile" transform="scale(.94)" stroke="#deffff" stroke-width="1.2" opacity=".8"/>
+ <use xlink:href="#lights"/>
+ <g transform="scale(.87 .5)" stroke="white" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+ <use xlink:href="#flake"/><use xlink:href="#flake" transform="rotate(60)"/><use xlink:href="#flake" transform="rotate(120)"/><use xlink:href="#flake" transform="rotate(180)"/><use xlink:href="#flake" transform="rotate(240)"/><use xlink:href="#flake" transform="rotate(300)"/>
+ </g>
+</g>
+<g stroke="#2867ff" stroke-width="1.4" stroke-dasharray="4 4"><path d="M178 134V344m248-210v210M302 197v102"/></g>
+<g transform="translate(302 240)">
+ <use xlink:href="#tile" fill="#084ed9" opacity=".3" transform="translate(0 42) scale(.93)" filter="url(#shadow)"/>
+ <use xlink:href="#wall" fill="url(#ice)" stroke="#6d9eff"/>
+ <use xlink:href="#tile" fill="url(#glass)" stroke="#8ab9fb" stroke-width="1.6"/>
+ <use xlink:href="#tile" transform="scale(.93)" stroke="#fff" stroke-width="2.1"/>
+ <g stroke="#699cef"><path d="M-131 0H0L105 15M-120-7l30 17 75 2 37 21 41 1M-15 12l-35 22m77-52 45-1 35-20M56 20l39-22h30M35-18l-46-26v-21"/></g>
+ <g fill="white" stroke="#598ffd"><circle cx="-50" cy="34" r="3"/><circle cx="125" r="3"/><circle cx="63" cy="34" r="3"/><circle cx="-120" cy="-7" r="3"/></g>
+ <use xlink:href="#tile" transform="scale(.42)" fill="url(#blue)"/>
+ <path d="M-32-3 0-20 32-3 0 14ZM-31 6 0 23 31 6" stroke="white" stroke-width="5" stroke-linejoin="round"/>
+ <use xlink:href="#lights"/>
+</g>
+<g transform="translate(302 128)">
+ <use xlink:href="#tile" fill="#175ddd" opacity=".36" transform="translate(0 43) scale(.9)" filter="url(#shadow)"/>
+ <use xlink:href="#wall" fill="url(#edge)"/>
+ <use xlink:href="#tile" fill="url(#blue)" stroke="#85bdff" stroke-width="1.5"/>
+ <use xlink:href="#tile" transform="scale(.93)" stroke="#a2c6ff" stroke-width="1.2" opacity=".68"/>
+ <use xlink:href="#lights"/>
+ <g transform="scale(.89 .53)">
+ <circle r="57" stroke="#fff" stroke-width="9"/>
+ <use xlink:href="#spoke"/><use xlink:href="#spoke" transform="rotate(51.43)"/><use xlink:href="#spoke" transform="rotate(102.86)"/><use xlink:href="#spoke" transform="rotate(154.29)"/><use xlink:href="#spoke" transform="rotate(205.71)"/><use xlink:href="#spoke" transform="rotate(257.14)"/><use xlink:href="#spoke" transform="rotate(308.57)"/>
+ <circle r="13" stroke="#fff" stroke-width="8"/>
+ </g>
+</g>
+<use xlink:href="#cube" x="72" y="258"/><use xlink:href="#cube" x="531" y="183"/><use xlink:href="#cube" x="456" y="322"/>
+<use xlink:href="#joint" x="163" y="345"/><use xlink:href="#joint" x="463" y="263"/><use xlink:href="#joint" x="407" y="64"/>
+<g font-family="ui-monospace,Menlo,monospace" font-size="13" font-weight="600">
+ <g transform="translate(39 125)"><rect y="4" width="149" height="38" rx="9" fill="#a2c2fb" opacity=".27"/><rect width="149" height="37" rx="9" stroke="#c7dafb" fill="white"/><path stroke="#2862ed" stroke-width="2" d="m13 13 5 5-5 5m8 0h8"/><text x="36" y="23" fill="#243959">kubectl apply</text></g>
+ <g transform="translate(411 360)"><rect y="4" width="100" height="38" rx="9" fill="#a2c2fb" opacity=".27"/><rect width="100" height="37" rx="9" stroke="#c7dafb" fill="white"/><circle cx="21" cy="18.5" r="8" fill="#d7f9ec"/><path stroke="#008760" stroke-width="1.7" d="m17 18 3 3 5-6"/><text x="38" y="23" fill="#114637">Ready</text></g>
+</g></svg>

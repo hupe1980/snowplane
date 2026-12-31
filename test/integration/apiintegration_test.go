@@ -51,7 +51,7 @@ func TestAPIIntegration_CreateLifecycle(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.APIIntegration{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.APIIntegration{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -112,7 +112,7 @@ func TestAPIIntegration_UpdateTriggersAlter(t *testing.T) {
 			_ = k8sClient.Delete(ctx, &obj)
 
 			require.Eventually(t, func() bool {
-				return k8sClient.Get(ctx, key, &snowplanev1alpha1.APIIntegration{}) != nil
+				return isDeleted(key, &snowplanev1alpha1.APIIntegration{})
 			}, defaultTimeout, defaultInterval)
 		}
 	})
@@ -185,7 +185,7 @@ func TestAPIIntegration_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, cr))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.APIIntegration{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.APIIntegration{})
 	}, defaultTimeout, defaultInterval)
 
 	require.False(t, dropCalled.Load())

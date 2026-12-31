@@ -34,7 +34,7 @@ type CreateRowAccessPolicyOptions struct {
 	Comment   *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER ROW ACCESS POLICY instead of
-	// CREATE ROW ACCESS POLICY IF NOT EXISTS.
+	// CREATE ROW ACCESS POLICY.
 	UseCreateOrAlter bool
 }
 
@@ -233,7 +233,7 @@ func (rap *RowAccessPolicyClient) ShowByID(ctx context.Context, name SchemaObjec
 	}
 	defer closeRows(rows)
 
-	return scanRowAccessPolicyShowOutput(rows, name.Name())
+	return scanRowAccessPolicyShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a RowAccessPolicyObservation.
@@ -254,8 +254,8 @@ func (rap *RowAccessPolicyClient) Observe(ctx context.Context, name SchemaObject
 }
 
 // scanRowAccessPolicyShowOutput scans SHOW ROW ACCESS POLICIES results for a matching row.
-func scanRowAccessPolicyShowOutput(rows *sql.Rows, name string) (*v1alpha1.RowAccessPolicyShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.RowAccessPolicyShowOutput, error) {
+func scanRowAccessPolicyShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.RowAccessPolicyShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.RowAccessPolicyShowOutput, error) {
 		return &v1alpha1.RowAccessPolicyShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

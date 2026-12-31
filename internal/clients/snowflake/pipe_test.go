@@ -22,7 +22,7 @@ func TestBuildCreatePipeSQL(t *testing.T) {
 		}
 		got, err := buildCreatePipeSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE PIPE IF NOT EXISTS "DB"."SCH"."MY_PIPE"`)
+		assert.Contains(t, got, `CREATE PIPE "DB"."SCH"."MY_PIPE"`)
 		assert.Contains(t, got, "AS COPY INTO DB.SCH.T FROM @DB.SCH.S")
 	})
 

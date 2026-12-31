@@ -1,9 +1,4 @@
-# Export the database name from a Database resource into a ConfigMap.
-# Other resources can then mount or reference this ConfigMap.
-#
-# Optional fields:
-#   from.resource.namespace — source namespace (defaults to FieldExport's namespace)
-#   to.namespace — target namespace (defaults to FieldExport's namespace)
+# Source and destination share this namespace. Enable rbac.configMaps.write in Helm.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: FieldExport
 metadata:

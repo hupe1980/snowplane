@@ -27,7 +27,7 @@ func newTask() *snowplanev1alpha1.Task {
 }
 
 func TestLateInitialize(t *testing.T) {
-	t.Run("fills all nil fields from observation", func(t *testing.T) {
+	t.Run("fills defaults for an explicit warehouse", func(t *testing.T) {
 		obj := newTask()
 		obs := &reconciler.Observation[*snowflake.TaskObservation]{
 			Exists: true,
@@ -73,10 +73,10 @@ func TestLateInitialize(t *testing.T) {
 		assert.Equal(t, int32(3), *obj.Spec.TaskAutoRetryAttempts)
 		assert.Equal(t, snowplanev1alpha1.LogLevel("INFO"), *obj.Spec.LogLevel)
 		assert.Equal(t, int32(30), *obj.Spec.UserTaskMinimumTriggerIntervalInSeconds)
-		assert.Equal(t, "5 MINUTE", *obj.Spec.TargetCompletionInterval)
-		assert.Equal(t, "MEDIUM", *obj.Spec.UserTaskManagedInitialWarehouseSize)
-		assert.Equal(t, "SMALL", *obj.Spec.ServerlessTaskMinStatementSize)
-		assert.Equal(t, "XLARGE", *obj.Spec.ServerlessTaskMaxStatementSize)
+		assert.Nil(t, obj.Spec.TargetCompletionInterval)
+		assert.Nil(t, obj.Spec.UserTaskManagedInitialWarehouseSize)
+		assert.Nil(t, obj.Spec.ServerlessTaskMinStatementSize)
+		assert.Nil(t, obj.Spec.ServerlessTaskMaxStatementSize)
 	})
 
 	t.Run("does not overwrite existing spec fields", func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestLateInitialize(t *testing.T) {
 		obj.Spec.LogLevel = &ll
 		obj.Spec.UserTaskMinimumTriggerIntervalInSeconds = ptr(int32(1))
 		obj.Spec.TargetCompletionInterval = ptr("1 MINUTE")
-		obj.Spec.UserTaskManagedInitialWarehouseSize = ptr("SMALL")
+
 		obj.Spec.ServerlessTaskMinStatementSize = ptr("SMALL")
 		obj.Spec.ServerlessTaskMaxStatementSize = ptr("LARGE")
 
@@ -182,4 +182,23 @@ func TestLateInitialize(t *testing.T) {
 		assert.True(t, modified)
 		assert.Equal(t, false, *obj.Spec.Suspend)
 	})
+}
+
+func TestLateInitializeReferenceAndServerlessTask(t *testing.T) {
+	t.Parallel()
+	obj := newTask()
+	obj.Spec.WarehouseRef = &snowplanev1alpha1.ObjectReference{Name: "warehouse"}
+	obj.Spec.ErrorIntegrationRef = &snowplanev1alpha1.ObjectReference{Name: "notifications"}
+	obs := &reconciler.Observation[*snowflake.TaskObservation]{Detail: &snowflake.TaskObservation{
+		ShowOutput: &snowplanev1alpha1.TaskShowOutput{Warehouse: "WH", ErrorIntegration: "ERR"},
+		Parameters: &snowflake.TaskParameters{UserTaskManagedInitialWarehouseSize: ptr("SMALL")},
+	}}
+	lateInitialize(obj, obs)
+	assert.Nil(t, obj.Spec.WarehouseName)
+	assert.Nil(t, obj.Spec.ErrorIntegrationName)
+	assert.Nil(t, obj.Spec.UserTaskManagedInitialWarehouseSize)
+	serverless := newTask()
+	obs.Detail.ShowOutput.Warehouse = ""
+	lateInitialize(serverless, obs)
+	assert.Equal(t, ptr("SMALL"), serverless.Spec.UserTaskManagedInitialWarehouseSize)
 }

@@ -21,7 +21,7 @@ func TestBuildCreateUserSQL(t *testing.T) {
 		}
 		got, err := buildCreateUserSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE USER IF NOT EXISTS "ALICE"`, got)
+		assert.Equal(t, `CREATE USER "ALICE"`, got)
 	})
 
 	t.Run("WithPassword", func(t *testing.T) {
@@ -33,7 +33,7 @@ func TestBuildCreateUserSQL(t *testing.T) {
 		}
 		got, err := buildCreateUserSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE USER IF NOT EXISTS "ALICE" PASSWORD = 's3cret'`, got)
+		assert.Equal(t, `CREATE USER "ALICE" PASSWORD = 's3cret'`, got)
 	})
 
 	t.Run("AllFields", func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestBuildCreateUserSQL(t *testing.T) {
 		got, err := buildCreateUserSQL(opts)
 		require.NoError(t, err)
 
-		expected := `CREATE USER IF NOT EXISTS "ALICE"` +
+		expected := `CREATE USER "ALICE"` +
 			` PASSWORD = 'pass'` +
 			` LOGIN_NAME = 'alice_login'` +
 			` DISPLAY_NAME = 'Alice Smith'` +
@@ -124,7 +124,7 @@ func TestBuildCreateUserSQL(t *testing.T) {
 		}
 		got, err := buildCreateUserSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE USER IF NOT EXISTS "BOB" PASSWORD = 'it''s secret'`, got)
+		assert.Equal(t, `CREATE USER "BOB" PASSWORD = 'it''s secret'`, got)
 	})
 
 	t.Run("DefaultSecondaryRolesNonAll", func(t *testing.T) {
@@ -136,7 +136,7 @@ func TestBuildCreateUserSQL(t *testing.T) {
 		}
 		got, err := buildCreateUserSQL(opts)
 		require.NoError(t, err)
-		assert.Equal(t, `CREATE USER IF NOT EXISTS "BOB" DEFAULT_SECONDARY_ROLES = ('READER')`, got)
+		assert.Equal(t, `CREATE USER "BOB" DEFAULT_SECONDARY_ROLES = ('READER')`, got)
 	})
 }
 

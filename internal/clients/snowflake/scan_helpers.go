@@ -2,6 +2,7 @@ package snowflake
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -100,49 +101,112 @@ func scanDescribeKeyValue(rows *sql.Rows) (map[string]string, error) {
 	return result, nil
 }
 
-// ScanShowOutput is a generic helper that scans SHOW ... output rows for a
-// single matching row by name and maps it to the target type using mapFn.
-// It eliminates the repeated boilerplate of reading columns, scanning into
-// NullStrings, building a colMap, filtering by name, and handling row errors.
-//
-// The 30 standard scanXxxShowOutput functions all share this exact pattern.
+// A SHOW command can truncate results at 10,000 rows. At the limit we
+// cannot establish uniqueness, even if a candidate has already been seen.
+const showResultLimit = 10_000
+
+// ErrInconclusiveObservation indicates that a SHOW result did not establish
+// a single exact identity. It must not be interpreted as a missing object.
+var ErrInconclusiveObservation = errors.New("inconclusive Snowflake observation")
+
+// ScanShowOutput selects an exact case-sensitive name from an account-level
+// SHOW. LIKE is only a case-insensitive candidate filter.
 func ScanShowOutput[T any](rows *sql.Rows, name string, mapFn func(map[string]string) (*T, error)) (*T, error) {
+	return scanScopedShowOutput(rows, NewAccountObjectIdentifier(name), mapFn)
+}
+
+func scanScopedShowOutput[T any](rows *sql.Rows, id ObjectIdentifier, mapFn func(map[string]string) (*T, error)) (*T, error) {
+	row, err := scanShowRow(rows, id, nil)
+	if err != nil {
+		return nil, err
+	}
+	return mapFn(row)
+}
+
+// scanShowRow consumes the complete result before exposing any candidate.
+// Reuse scan buffers, allocating a map only for rows with the requested name.
+// A scoped query returning a different parent is inconsistent, not evidence
+// that the requested object is absent.
+func scanShowRow(rows *sql.Rows, id ObjectIdentifier, match func(map[string]string) (bool, error)) (map[string]string, error) {
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, fmt.Errorf("reading columns: %w", err)
+		return nil, fmt.Errorf("%w: reading columns: %w", ErrInconclusiveObservation, err)
+	}
+	names := make(map[string]int, len(cols))
+	values := make([]sql.NullString, len(cols))
+	ptrs := make([]any, len(cols))
+	for i, col := range cols {
+		if _, duplicate := names[col]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate column %q", ErrInconclusiveObservation, col)
+		}
+		names[col] = i
+		ptrs[i] = &values[i]
+	}
+	nameIndex, ok := names["name"]
+	if !ok {
+		return nil, fmt.Errorf("%w: missing name column", ErrInconclusiveObservation)
+	}
+	database, dbScoped := id.(interface{ DatabaseName() string })
+	schema, schemaScoped := id.(interface{ SchemaName() string })
+	dbIndex, hasDB := names["database_name"]
+	if !hasDB {
+		dbIndex, hasDB = names["catalog_name"]
+	}
+	schemaIndex, hasSchema := names["schema_name"]
+	if dbScoped && !hasDB || schemaScoped && !hasSchema {
+		return nil, fmt.Errorf("%w: missing parent columns for %s", ErrInconclusiveObservation, id)
 	}
 
+	var candidate map[string]string
+	count := 0
 	for rows.Next() {
-		values := make([]sql.NullString, len(cols))
-		ptrs := make([]any, len(cols))
-
-		for i := range values {
-			ptrs[i] = &values[i]
+		count++
+		if count >= showResultLimit {
+			return nil, fmt.Errorf("%w: SHOW reached %d rows", ErrInconclusiveObservation, showResultLimit)
 		}
-
 		if err := rows.Scan(ptrs...); err != nil {
-			return nil, fmt.Errorf("scanning row: %w", err)
+			return nil, fmt.Errorf("%w: scanning row: %w", ErrInconclusiveObservation, err)
 		}
-
-		colMap := make(map[string]string, len(cols))
-		for i, col := range cols {
-			if values[i].Valid {
-				colMap[col] = values[i].String
-			}
+		if !values[nameIndex].Valid || values[nameIndex].String == "" {
+			return nil, fmt.Errorf("%w: empty name column", ErrInconclusiveObservation)
 		}
-
-		if !strings.EqualFold(colMap["name"], name) {
+		if values[nameIndex].String != id.Name() {
 			continue
 		}
-
-		return mapFn(colMap)
+		if dbScoped && values[dbIndex].String != database.DatabaseName() ||
+			schemaScoped && values[schemaIndex].String != schema.SchemaName() {
+			return nil, fmt.Errorf("%w: unexpected parent scope for %s", ErrInconclusiveObservation, id)
+		}
+		row := make(map[string]string, len(cols))
+		for i, col := range cols {
+			if values[i].Valid {
+				row[col] = values[i].String
+			}
+		}
+		if match != nil {
+			ok, err := match(row)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		if candidate != nil {
+			return nil, fmt.Errorf("%w: duplicate exact match for %s", ErrInconclusiveObservation, id)
+		}
+		candidate = row
 	}
-
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating rows: %w", err)
+		return nil, fmt.Errorf("%w: iterating rows: %w", ErrInconclusiveObservation, err)
 	}
-
-	return nil, ErrObjectNotFound
+	if rows.NextResultSet() {
+		return nil, fmt.Errorf("%w: multiple SHOW result sets", ErrInconclusiveObservation)
+	}
+	if candidate == nil {
+		return nil, ErrObjectNotFound
+	}
+	return candidate, nil
 }
 
 // ScanParameters is a generic helper that scans SHOW PARAMETERS output rows
@@ -191,4 +255,70 @@ func ScanParameters[T any](rows *sql.Rows, processFn func(params *T, key, value 
 	}
 
 	return &params, nil
+}
+
+type callableKind int
+
+const (
+	storedProcedure callableKind = iota
+	userFunction
+	externalFunction
+)
+
+// SHOW USER FUNCTIONS includes external functions. Name and argument types
+// identify the overload. A same-signature row of another kind cannot be adopted.
+func scanCallableRow(rows *sql.Rows, id SchemaObjectIdentifier, argTypes []string, kind callableKind) (map[string]string, error) {
+	return scanShowRow(rows, id, func(row map[string]string) (bool, error) {
+		matches, err := matchProcedureArgTypes(row["arguments"], id.Name(), argTypes)
+		if err != nil || !matches {
+			return false, err
+		}
+		if kind != storedProcedure {
+			flag := row["is_external_function"]
+			if kind == userFunction && flag != "N" || kind == externalFunction && flag != "Y" {
+				return false, fmt.Errorf("%w: unexpected function kind for %s", ErrInconclusiveObservation, id)
+			}
+		}
+		return true, nil
+	})
+}
+
+// matchProcedureArgTypes parses the leading name(args) in SHOW output.
+// Parentheses and commas inside a type such as NUMBER(12,2) belong to
+// that argument. Only the type keywords are case insensitive.
+func matchProcedureArgTypes(arguments, name string, want []string) (bool, error) {
+	body, ok := strings.CutPrefix(arguments, name+"(")
+	if !ok {
+		body, ok = strings.CutPrefix(arguments, quoteIdentifier(name)+"(")
+	}
+	if !ok {
+		return false, fmt.Errorf("%w: missing or inconsistent routine signature", ErrInconclusiveObservation)
+	}
+	start, depth, count := 0, 0, 0
+	matched := true
+	for i, ch := range body {
+		switch {
+		case ch == '(':
+			depth++
+		case ch == ')' && depth > 0:
+			depth--
+		case depth == 0 && (ch == ',' || ch == ')'):
+			arg := strings.TrimSpace(body[start:i])
+			if arg == "" {
+				if start == 0 && ch == ')' {
+					return len(want) == 0, nil
+				}
+				return false, fmt.Errorf("%w: empty argument type", ErrInconclusiveObservation)
+			}
+			if count >= len(want) || !strings.EqualFold(arg, strings.TrimSpace(want[count])) {
+				matched = false
+			}
+			count++
+			if ch == ')' {
+				return matched && count == len(want), nil
+			}
+			start = i + 1
+		}
+	}
+	return false, fmt.Errorf("%w: unterminated routine signature", ErrInconclusiveObservation)
 }

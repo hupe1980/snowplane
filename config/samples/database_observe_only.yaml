@@ -1,0 +1,13 @@
+# Read live status without creating, changing or dropping the database.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: Database
+metadata:
+  name: observed-database
+  namespace: snowplane-system
+spec:
+  name: INVENTORY
+  providerRef:
+    name: default
+  managementPolicies:
+    observeOnly: true
+  deletionPolicy: Orphan

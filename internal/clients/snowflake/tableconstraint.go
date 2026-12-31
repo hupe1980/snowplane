@@ -309,10 +309,6 @@ func (c *TableConstraintClient) Observe(ctx context.Context, id TableConstraintI
 
 	rows, err := c.client.Query(ctx, query)
 	if err != nil {
-		if IsObjectNotExistOrNotAuthorized(err) || IsSQLCompilationError(err) {
-			return &TableConstraintObservation{Exists: false}, nil
-		}
-
 		return nil, fmt.Errorf("observing table constraint %s: %w", id, err)
 	}
 	defer closeRows(rows)
@@ -446,10 +442,6 @@ func (c *TableConstraintClient) DropConstraint(ctx context.Context, id TableCons
 		ConstraintName: id.ConstraintName,
 		TableName:      id.TableName,
 	})); err != nil {
-		if IsObjectNotExistOrNotAuthorized(err) {
-			return nil // Already gone.
-		}
-
 		return fmt.Errorf("dropping constraint %s from %s: %w", id.ConstraintName, id.TableName, err)
 	}
 

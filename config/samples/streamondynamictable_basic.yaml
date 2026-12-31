@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: StreamOnDynamicTable
 metadata:
   name: my-stream-on-dynamic-table
+  namespace: snowplane-system
 spec:
   name: MY_STREAM_ON_DYNAMIC_TABLE
   providerRef:

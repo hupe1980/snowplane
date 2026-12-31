@@ -2,6 +2,7 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: StreamOnDirectoryTable
 metadata:
   name: my-stream-on-directory-table
+  namespace: snowplane-system
 spec:
   name: MY_STREAM_ON_DIRECTORY_TABLE
   providerRef:

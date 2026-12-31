@@ -5,6 +5,7 @@ package reconciler
 
 import (
 	"context"
+	"errors"
 	"reflect"
 
 	"github.com/hupe1980/snowplane/internal/clients/clientfactory"
@@ -18,8 +19,8 @@ import (
 // function fields.
 //
 // Optional interfaces (PreReconciler, WatchConfigurer, PostCreateHook,
-// PostUpdateHook, CreateOrAlterSupporter, CascadeDropSupporter,
-// CascadeDropper, LateInitializer) are satisfied with nil-safe defaults —
+// PostUpdateHook, CreateOrAlterSupporter,
+// LateInitializer) are satisfied with nil-safe defaults —
 // set the corresponding function field to opt in.
 type BaseAdapter[T ManagedResource, S any, D any] struct {
 	// --- Required: identity ---
@@ -68,12 +69,6 @@ type BaseAdapter[T ManagedResource, S any, D any] struct {
 	// TrackedParamsFn returns actively-managed field names.
 	// Default: uses reflection on obj.Spec via tracked.ComputeTracked.
 	TrackedParamsFn func(obj T) []string
-
-	// --- Optional: cascade drop ---
-
-	// DropCascadeFn drops the resource with CASCADE. When nil,
-	// CascadeDropper is satisfied but delegates to DropFn.
-	DropCascadeFn func(ctx context.Context, svc S, id Identifier) error
 
 	// --- Optional: pre-reconcile hook ---
 
@@ -154,8 +149,14 @@ func (a *BaseAdapter[T, S, D]) Alter(ctx context.Context, svc S, opts AlterOptio
 	return a.AlterFn(ctx, svc, opts)
 }
 
+// RetainsTarget reports whether this adapter intentionally exposes no remote deletion path.
+func (a *BaseAdapter[T, S, D]) RetainsTarget() bool { return a.DropFn == nil }
+
 // Drop deletes the Snowflake resource.
 func (a *BaseAdapter[T, S, D]) Drop(ctx context.Context, svc S, id Identifier) error {
+	if a.RetainsTarget() {
+		return errors.New("this resource supports only local retention")
+	}
 	return a.DropFn(ctx, svc, id)
 }
 
@@ -231,23 +232,6 @@ func (a *BaseAdapter[T, S, D]) PostUpdate(obj T, altered bool, opts AlterOptions
 // SupportsCreateOrAlter implements CreateOrAlterSupporter.
 func (a *BaseAdapter[T, S, D]) SupportsCreateOrAlter() bool {
 	return a.SupportsCoA
-}
-
-// SupportsCascadeDrop returns true when DropCascadeFn is set.
-// The reconciler checks this to determine whether to emit the
-// "force-destroy not supported" warning.
-func (a *BaseAdapter[T, S, D]) SupportsCascadeDrop() bool {
-	return a.DropCascadeFn != nil
-}
-
-// DropCascade implements CascadeDropper[T, S]. Falls back to DropFn
-// when DropCascadeFn is nil.
-func (a *BaseAdapter[T, S, D]) DropCascade(ctx context.Context, svc S, id Identifier) error {
-	if a.DropCascadeFn != nil {
-		return a.DropCascadeFn(ctx, svc, id)
-	}
-
-	return a.DropFn(ctx, svc, id)
 }
 
 // LateInitialize implements LateInitializer[T, D]. Returns false

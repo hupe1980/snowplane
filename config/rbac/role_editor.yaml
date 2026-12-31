@@ -5,8 +5,17 @@ metadata:
   name: snowplane-editor
   labels:
     app.kubernetes.io/name: snowplane
-    rbac.authorization.k8s.io/aggregate-to-edit: "true"
 rules:
+- apiGroups:
+  - snowplane.hupe1980.github.io
+  resources:
+  - providerconfigs
+  - fieldexports
+  - sqlstatements
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups:
   - snowplane.hupe1980.github.io
   resources:
@@ -47,6 +56,7 @@ rules:
   - externalvolumes
   - cortexsearchservices
   - gitrepositories
+  - dbtprojects
   - streamlits
   - saml2integrations
   - externaloauthintegrations
@@ -69,8 +79,6 @@ rules:
   - streamonexternaltables
   - streamondirectorytables
   - streamondynamictables
-  - fieldexports
-  - providerconfigs
   - proceduresqls
   - procedurejavascripts
   - procedurepythons
@@ -81,7 +89,6 @@ rules:
   - functionpythons
   - functionjavas
   - functionscalas
-  - sqlstatements
   - secretwithclientcredentials
   - secretwithauthorizationcodegrants
   - secretwithbasicauthentications
@@ -146,6 +153,7 @@ rules:
   - externalvolumes/status
   - cortexsearchservices/status
   - gitrepositories/status
+  - dbtprojects/status
   - streamlits/status
   - saml2integrations/status
   - externaloauthintegrations/status

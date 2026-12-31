@@ -22,7 +22,7 @@ func TestBuildCreateEmailNotificationIntegrationSQL(t *testing.T) {
 		}
 		got, err := buildCreateEmailNotificationIntegrationSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE NOTIFICATION INTEGRATION IF NOT EXISTS "MY_EMAIL_INT"`)
+		assert.Contains(t, got, `CREATE NOTIFICATION INTEGRATION "MY_EMAIL_INT"`)
 		assert.Contains(t, got, "TYPE = EMAIL")
 		assert.Contains(t, got, "ALLOWED_RECIPIENTS = ('user@example.com')")
 	})

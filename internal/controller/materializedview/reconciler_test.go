@@ -207,7 +207,7 @@ func newTestReconcilerWithIndex(mock *mockService, objs ...runtime.Object) *reco
 				return nil
 			}
 
-			return []string{mv.Spec.DatabaseRef.Name}
+			return refresolver.ReferenceKeys(mv.Namespace, mv.Spec.DatabaseRef)
 		}).
 		WithIndex(&snowplanev1alpha1.MaterializedView{}, ".spec.schemaRef.name", func(o client.Object) []string {
 			mv, ok := o.(*snowplanev1alpha1.MaterializedView)
@@ -215,7 +215,7 @@ func newTestReconcilerWithIndex(mock *mockService, objs ...runtime.Object) *reco
 				return nil
 			}
 
-			return []string{mv.Spec.SchemaRef.Name}
+			return refresolver.ReferenceKeys(mv.Namespace, mv.Spec.SchemaRef)
 		})
 
 	for _, obj := range objs {
@@ -465,6 +465,7 @@ func TestReconcile_DeleteMaterializedView(t *testing.T) {
 	}
 
 	r := newTestReconciler(mock, mv, db, schema, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, mv, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mymv", "default"))
 	require.NoError(t, err)
 	assert.True(t, dropped)

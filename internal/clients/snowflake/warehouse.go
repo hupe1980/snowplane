@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 
 	v1alpha1 "github.com/hupe1980/snowplane/api/v1alpha1"
@@ -48,7 +49,7 @@ type CreateWarehouseOptions struct {
 	Generation                      *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER WAREHOUSE instead of
-	// CREATE WAREHOUSE IF NOT EXISTS. Requires Snowflake 2024+ support.
+	// CREATE WAREHOUSE. Requires Snowflake 2024+ support.
 	UseCreateOrAlter bool
 }
 
@@ -161,10 +162,10 @@ func buildCreateWarehouseSQL(opts CreateWarehouseOptions) (string, error) {
 	b.SetBool("AUTO_RESUME", opts.AutoResume)
 
 	if opts.InitiallySuspended {
-		b.WriteString(" INITIALLY_SUSPENDED = TRUE")
+		_, _ = b.WriteString(" INITIALLY_SUSPENDED = TRUE")
 	}
 
-	b.SetString("RESOURCE_MONITOR", opts.ResourceMonitor)
+	b.SetIdentifier("RESOURCE_MONITOR", opts.ResourceMonitor)
 	b.SetString("COMMENT", opts.Comment)
 	b.SetBool("ENABLE_QUERY_ACCELERATION", opts.EnableQueryAcceleration)
 	b.SetInt32("QUERY_ACCELERATION_MAX_SCALE_FACTOR", opts.QueryAccelerationMaxScaleFactor)
@@ -209,7 +210,7 @@ func buildAlterWarehouseStatements(opts AlterWarehouseOptions) ([]string, error)
 	sc.Keyword("SCALING_POLICY", opts.ScalingPolicy)
 	sc.Int32("AUTO_SUSPEND", opts.AutoSuspend)
 	sc.Bool("AUTO_RESUME", opts.AutoResume)
-	sc.String("RESOURCE_MONITOR", opts.ResourceMonitor)
+	sc.Identifier("RESOURCE_MONITOR", opts.ResourceMonitor)
 	sc.String("COMMENT", opts.Comment)
 	sc.Bool("ENABLE_QUERY_ACCELERATION", opts.EnableQueryAcceleration)
 	sc.Int32("QUERY_ACCELERATION_MAX_SCALE_FACTOR", opts.QueryAccelerationMaxScaleFactor)
@@ -317,8 +318,19 @@ func (w *WarehouseClient) Observe(ctx context.Context, name AccountObjectIdentif
 }
 
 func scanWarehouseShowOutput(rows *sql.Rows, name string) (*v1alpha1.WarehouseShowOutput, error) {
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
 	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.WarehouseShowOutput, error) {
-		autoSuspend, _ := parseInt32(m["auto_suspend"])
+		if !slices.Contains(cols, "auto_suspend") || (!strings.EqualFold(m["auto_resume"], "true") && !strings.EqualFold(m["auto_resume"], "false")) {
+			return nil, ErrInconclusiveObservation
+		}
+		// NULL means never suspend, equivalent to an explicit zero.
+		autoSuspend, valid := parseInt32(m["auto_suspend"])
+		if _, ok := m["auto_suspend"]; ok && !valid {
+			return nil, ErrInconclusiveObservation
+		}
 		minCluster, _ := parseInt32(m["min_cluster_count"])
 		maxCluster, _ := parseInt32(m["max_cluster_count"])
 

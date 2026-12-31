@@ -67,84 +67,26 @@ spec:
                 description: |-
                   AllowedDatabases restricts which Snowflake databases may be targeted by resources
                   using this ProviderConfig. An empty list means all databases are allowed.
-                  Entries are matched case-insensitively against the resolved database name.
+                  Entries must match the resolved database name exactly, including case.
                   A list containing "*" means all databases are allowed.
                 items:
                   type: string
                 type: array
-              allowedNamespaceSelector:
-                description: |-
-                  AllowedNamespaceSelector restricts which namespaces may reference this ProviderConfig
-                  using Kubernetes label matching. A namespace is allowed if its labels match this selector.
-                  This field uses OR semantics with AllowedNamespaces — a namespace is allowed if it
-                  matches either the static list or the label selector.
-                  If both AllowedNamespaces and AllowedNamespaceSelector are nil/empty, all namespaces
-                  are allowed.
-                properties:
-                  matchExpressions:
-                    description: matchExpressions is a list of label selector requirements.
-                      The requirements are ANDed.
-                    items:
-                      description: |-
-                        A label selector requirement is a selector that contains values, a key, and an operator that
-                        relates the key and values.
-                      properties:
-                        key:
-                          description: key is the label key that the selector applies
-                            to.
-                          type: string
-                        operator:
-                          description: |-
-                            operator represents a key's relationship to a set of values.
-                            Valid operators are In, NotIn, Exists and DoesNotExist.
-                          type: string
-                        values:
-                          description: |-
-                            values is an array of string values. If the operator is In or NotIn,
-                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
-                            the values array must be empty. This array is replaced during a strategic
-                            merge patch.
-                          items:
-                            type: string
-                          type: array
-                          x-kubernetes-list-type: atomic
-                      required:
-                      - key
-                      - operator
-                      type: object
-                    type: array
-                    x-kubernetes-list-type: atomic
-                  matchLabels:
-                    additionalProperties:
-                      type: string
-                    description: |-
-                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
-                      map is equivalent to an element of matchExpressions, whose key field is "key", the
-                      operator is "In", and the values array contains only "value". The requirements are ANDed.
-                    type: object
-                type: object
-                x-kubernetes-map-type: atomic
               allowedNamespaces:
                 description: |-
-                  AllowedNamespaces restricts which namespaces may reference this ProviderConfig.
-                  An empty list means all namespaces are allowed (unless AllowedNamespaceSelector is set).
-                  A list containing "*" means all namespaces are allowed.
-                  If set to specific namespace names, only resources in those namespaces can use this ProviderConfig.
-                  When both AllowedNamespaces and AllowedNamespaceSelector are set, a namespace is
-                  allowed if it matches either the static list or the label selector (OR semantics).
+                  AllowedNamespaces optionally narrows access. Empty permits only this provider's namespace.
+                  A remote caller also needs an exact delegation.
                 items:
+                  pattern: ^[a-z0-9][-a-z0-9]*$
                   type: string
+                maxItems: 1
                 type: array
               allowedRefNamespaces:
                 description: |-
-                  AllowedRefNamespaces restricts which namespaces may be referenced via
-                  cross-namespace ObjectReference fields (e.g. databaseRef.namespace,
-                  schemaRef.namespace, secretRef.namespace).
-                  An empty list means cross-namespace references are unrestricted.
-                  A list containing "*" means all namespaces are allowed.
-                  A list containing only the special value "SAME" means only same-namespace
-                  references are permitted (cross-namespace references are blocked entirely).
+                  AllowedRefNamespaces permits exact namespace names for object references.
+                  Empty permits only local references. Secrets always stay local.
                 items:
+                  pattern: ^([a-z0-9][-a-z0-9]*|SAME)$
                   type: string
                 type: array
               allowedSchemas:
@@ -154,7 +96,8 @@ spec:
                   matching, or just "SCHEMA" for name-only matching across all databases.
                   A list containing "*" means all schemas are allowed.
                   An empty list means all schemas are allowed.
-                  Entries are matched case-insensitively.
+                  Entries must match the resolved names exactly, including case.
+                  Use a single dot to separate the database and schema names.
                 items:
                   type: string
                 type: array
@@ -196,13 +139,39 @@ spec:
                         minLength: 1
                         type: string
                       namespace:
-                        description: Namespace of the Secret. Defaults to the namespace
-                          of the referring resource.
+                        description: Namespace must be empty or match the referring
+                          resource. Secret access is always local.
                         type: string
                     required:
                     - key
                     - name
                     type: object
+                type: object
+              delegation:
+                description: Delegation dedicates a provider to one Schema in a specific
+                  namespace incarnation.
+                properties:
+                  accountLocator:
+                    minLength: 1
+                    type: string
+                  databaseRef:
+                    minLength: 1
+                    type: string
+                  databaseUID:
+                    minLength: 1
+                    type: string
+                  namespaceUID:
+                    minLength: 1
+                    type: string
+                  region:
+                    minLength: 1
+                    type: string
+                required:
+                - accountLocator
+                - databaseRef
+                - databaseUID
+                - namespaceUID
+                - region
                 type: object
               region:
                 description: |-
@@ -357,6 +326,23 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              credentialVersion:
+                description: |-
+                  CredentialVersion is the opaque revision of the verified Secret metadata
+                  or "workload-identity". It never contains credential data.
+                type: string
+              identity:
+                description: ProviderIdentity records the account measured from the
+                  provider's physical session.
+                properties:
+                  account:
+                    type: string
+                  region:
+                    type: string
+                required:
+                - account
+                - region
+                type: object
               observedGeneration:
                 description: ObservedGeneration is the most recent metadata.generation
                   observed by the controller.

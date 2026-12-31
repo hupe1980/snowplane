@@ -2,10 +2,10 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: GrantPrivilegesToShare
 metadata:
   name: usage-to-share
-  namespace: default
+  namespace: snowplane-system
 spec:
   privilege: USAGE
-  on:
+  "on":
     database: MY_DB
   share: MY_SHARE
   providerRef:

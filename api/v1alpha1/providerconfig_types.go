@@ -84,27 +84,18 @@ type ProviderConfigSpec struct {
 	// +optional
 	WorkloadIdentity *WorkloadIdentitySpec `json:"workloadIdentity,omitempty"`
 
-	// AllowedNamespaces restricts which namespaces may reference this ProviderConfig.
-	// An empty list means all namespaces are allowed (unless AllowedNamespaceSelector is set).
-	// A list containing "*" means all namespaces are allowed.
-	// If set to specific namespace names, only resources in those namespaces can use this ProviderConfig.
-	// When both AllowedNamespaces and AllowedNamespaceSelector are set, a namespace is
-	// allowed if it matches either the static list or the label selector (OR semantics).
-	// +optional
+	// AllowedNamespaces optionally narrows access. Empty permits only this provider's namespace.
+	// A remote caller also needs an exact delegation.
+	// +kubebuilder:validation:MaxItems=1
+	// +kubebuilder:validation:items:Pattern=^[a-z0-9][-a-z0-9]*$
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
 
-	// AllowedNamespaceSelector restricts which namespaces may reference this ProviderConfig
-	// using Kubernetes label matching. A namespace is allowed if its labels match this selector.
-	// This field uses OR semantics with AllowedNamespaces — a namespace is allowed if it
-	// matches either the static list or the label selector.
-	// If both AllowedNamespaces and AllowedNamespaceSelector are nil/empty, all namespaces
-	// are allowed.
-	// +optional
-	AllowedNamespaceSelector *metav1.LabelSelector `json:"allowedNamespaceSelector,omitempty"`
+	// Delegation dedicates a provider to one Schema in a specific namespace incarnation.
+	Delegation *SchemaDelegation `json:"delegation,omitempty"`
 
 	// AllowedDatabases restricts which Snowflake databases may be targeted by resources
 	// using this ProviderConfig. An empty list means all databases are allowed.
-	// Entries are matched case-insensitively against the resolved database name.
+	// Entries must match the resolved database name exactly, including case.
 	// A list containing "*" means all databases are allowed.
 	// +optional
 	AllowedDatabases []string `json:"allowedDatabases,omitempty"`
@@ -114,19 +105,35 @@ type ProviderConfigSpec struct {
 	// matching, or just "SCHEMA" for name-only matching across all databases.
 	// A list containing "*" means all schemas are allowed.
 	// An empty list means all schemas are allowed.
-	// Entries are matched case-insensitively.
+	// Entries must match the resolved names exactly, including case.
+	// Use a single dot to separate the database and schema names.
 	// +optional
 	AllowedSchemas []string `json:"allowedSchemas,omitempty"`
 
-	// AllowedRefNamespaces restricts which namespaces may be referenced via
-	// cross-namespace ObjectReference fields (e.g. databaseRef.namespace,
-	// schemaRef.namespace, secretRef.namespace).
-	// An empty list means cross-namespace references are unrestricted.
-	// A list containing "*" means all namespaces are allowed.
-	// A list containing only the special value "SAME" means only same-namespace
-	// references are permitted (cross-namespace references are blocked entirely).
-	// +optional
+	// AllowedRefNamespaces permits exact namespace names for object references.
+	// Empty permits only local references. Secrets always stay local.
+	// +kubebuilder:validation:items:Pattern=^([a-z0-9][-a-z0-9]*|SAME)$
 	AllowedRefNamespaces []string `json:"allowedRefNamespaces,omitempty"`
+}
+
+// SchemaDelegation pins both the caller and its parent. Replacements need new approval.
+type SchemaDelegation struct {
+	// +kubebuilder:validation:MinLength=1
+	NamespaceUID string `json:"namespaceUID"`
+	// +kubebuilder:validation:MinLength=1
+	DatabaseRef string `json:"databaseRef"`
+	// +kubebuilder:validation:MinLength=1
+	DatabaseUID string `json:"databaseUID"`
+	// +kubebuilder:validation:MinLength=1
+	AccountLocator string `json:"accountLocator"`
+	// +kubebuilder:validation:MinLength=1
+	Region string `json:"region"`
+}
+
+// ProviderIdentity records the account measured from the provider's physical session.
+type ProviderIdentity struct {
+	Account string `json:"account"`
+	Region  string `json:"region"`
 }
 
 // ProviderCredentials references the Secret(s) holding authentication data.
@@ -198,6 +205,11 @@ func (w *WorkloadIdentitySpec) GetProvider() WorkloadIdentityProvider {
 
 // ProviderConfigStatus defines the observed state of ProviderConfig.
 type ProviderConfigStatus struct {
+	// CredentialVersion is the opaque revision of the verified Secret metadata
+	// or "workload-identity". It never contains credential data.
+	CredentialVersion string `json:"credentialVersion,omitempty"`
+
+	Identity *ProviderIdentity `json:"identity,omitempty"`
 	// ObservedGeneration is the most recent metadata.generation observed by the controller.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
@@ -305,36 +317,21 @@ func (pc *ProviderConfig) SetConditions(conditions []metav1.Condition) {
 	pc.Status.Conditions = conditions
 }
 
-// IsNamespaceAllowed checks the static AllowedNamespaces list.
-// It returns true if the static list is unset/empty and no label selector is configured
-// (backward compatible: no restrictions = all allowed).
-// It does NOT evaluate AllowedNamespaceSelector — use the provider resolver's
-// isNamespacePermitted for the full check including label selectors.
+// IsNamespaceAllowed checks explicit lists. The resolver handles locality and delegation.
 func (s *ProviderConfigSpec) IsNamespaceAllowed(namespace string) bool {
-	if len(s.AllowedNamespaces) == 0 {
-		// No static list: allow-all only if no selector is configured either.
-		return s.AllowedNamespaceSelector == nil
-	}
-
-	for _, ns := range s.AllowedNamespaces {
-		if ns == "*" || ns == namespace {
-			return true
-		}
-	}
-
-	return false
+	return len(s.AllowedNamespaces) == 1 && s.AllowedNamespaces[0] == namespace && namespace != "" && namespace != "*"
 }
 
 // IsDatabaseAllowed returns true if the given database name is permitted by
 // this ProviderConfig's AllowedDatabases restriction. An empty list or a list
-// containing "*" means all databases are allowed. Matching is case-insensitive.
+// containing "*" means all databases are allowed. Matching is case-sensitive.
 func (s *ProviderConfigSpec) IsDatabaseAllowed(database string) bool {
 	if len(s.AllowedDatabases) == 0 {
 		return true
 	}
 
 	for _, db := range s.AllowedDatabases {
-		if db == "*" || strings.EqualFold(db, database) {
+		if db == "*" || db == database {
 			return true
 		}
 	}
@@ -345,8 +342,8 @@ func (s *ProviderConfigSpec) IsDatabaseAllowed(database string) bool {
 // IsSchemaAllowed returns true if the given schema is permitted by this
 // ProviderConfig's AllowedSchemas restriction. An empty list or a list
 // containing "*" means all schemas are allowed. Entries may be:
-//   - "SCHEMA" — matches the schema name in any database (case-insensitive)
-//   - "DATABASE.SCHEMA" — matches the fully-qualified name (case-insensitive)
+//   - "SCHEMA" — matches the schema name in any database (case-sensitive)
+//   - "DATABASE.SCHEMA" — matches the fully-qualified name (case-sensitive)
 func (s *ProviderConfigSpec) IsSchemaAllowed(database, schemaName string) bool {
 	if len(s.AllowedSchemas) == 0 {
 		return true
@@ -357,62 +354,33 @@ func (s *ProviderConfigSpec) IsSchemaAllowed(database, schemaName string) bool {
 			return true
 		}
 
-		if parts := strings.SplitN(entry, ".", 2); len(parts) == 2 {
-			// Fully-qualified: DATABASE.SCHEMA
-			if strings.EqualFold(parts[0], database) && strings.EqualFold(parts[1], schemaName) {
+		db, schema, qualified := strings.Cut(entry, ".")
+		if !qualified {
+			if entry == schemaName {
 				return true
 			}
-		} else {
-			// Schema-name-only: matches in any database
-			if strings.EqualFold(entry, schemaName) {
-				return true
-			}
+			continue
+		}
+
+		// More than one separator cannot uniquely identify the two names.
+		if db == database && schema == schemaName && !strings.Contains(schema, ".") {
+			return true
 		}
 	}
 
 	return false
 }
 
-// IsRefNamespaceAllowed checks whether a cross-namespace reference target is
-// permitted by this ProviderConfig's AllowedRefNamespaces restriction.
-//
-// Rules:
-//   - Empty list → all namespaces allowed (no restriction)
-//   - "*" in list → all namespaces allowed
-//   - "SAME" in list → only sourceNamespace is allowed (blocks cross-namespace)
-//   - Specific namespace names → only those namespaces are allowed
-//
-// The sourceNamespace is the namespace of the resource performing the reference.
-// The targetNamespace is the namespace being referenced (the ref.Namespace override).
-// If targetNamespace is empty (same-namespace ref), it is always allowed.
+// IsRefNamespaceAllowed permits local or explicitly named object references.
 func (s *ProviderConfigSpec) IsRefNamespaceAllowed(sourceNamespace, targetNamespace string) bool {
-	// Same-namespace references are always allowed.
 	if targetNamespace == "" || targetNamespace == sourceNamespace {
 		return true
 	}
-
-	// No restriction configured — allow all.
-	if len(s.AllowedRefNamespaces) == 0 {
-		return true
-	}
-
 	for _, ns := range s.AllowedRefNamespaces {
-		if ns == "*" {
-			return true
-		}
-
-		// "SAME" means only same-namespace refs are allowed.
-		// Since we already handled the same-namespace case above,
-		// reaching here means the ref IS cross-namespace → deny.
-		if ns == "SAME" {
-			continue
-		}
-
-		if ns == targetNamespace {
+		if ns != "*" && ns != "SAME" && ns == targetNamespace {
 			return true
 		}
 	}
-
 	return false
 }
 

@@ -1,5 +1,4 @@
-# Database with Orphan deletion policy.
-# When this CR is deleted, the Snowflake database is NOT dropped — it is orphaned.
+# Database always retains its Snowflake target. Orphan makes the default explicit.
 apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: Database
 metadata:

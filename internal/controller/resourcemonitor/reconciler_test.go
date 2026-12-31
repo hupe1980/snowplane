@@ -247,6 +247,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 		},
 	}
 	r := newTestReconciler(mock, rm, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, rm, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrm", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -275,6 +276,7 @@ func TestReconcile_UpdateWithChanges(t *testing.T) {
 		},
 	}
 	r := newTestReconciler(mock, rm, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, rm, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrm", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -298,6 +300,7 @@ func TestReconcile_AlterFails(t *testing.T) {
 		},
 	}
 	r := newTestReconciler(mock, rm, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, rm, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrm", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "alter failed")
@@ -329,13 +332,16 @@ func TestReconcile_Delete(t *testing.T) {
 	rm.DeletionTimestamp = &now
 	var dropCalled bool
 	mock := &mockService{
-		dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.ResourceMonitorObservation, error) {
+			return &snowflake.ResourceMonitorObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, name snowflake.AccountObjectIdentifier) error {
 			dropCalled = true
 			assert.Equal(t, "MY_MONITOR", name.Name())
 			return nil
 		},
 	}
 	r := newTestReconciler(mock, rm, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, rm, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrm", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -360,6 +366,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 		},
 	}
 	r := newTestReconciler(mock, rm, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, rm, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrm", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -373,11 +380,14 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 	now := metav1.Now()
 	rm.DeletionTimestamp = &now
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.ResourceMonitorObservation, error) {
+			return &snowflake.ResourceMonitorObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
 			return fmt.Errorf("drop failed")
 		},
 	}
 	r := newTestReconciler(mock, rm, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, rm, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrm", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -402,6 +412,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 		},
 	}
 	r := newTestReconciler(mock, rm, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, rm, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrm", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -658,12 +669,15 @@ func TestReconcile_EventEmission_Delete(t *testing.T) {
 	now := metav1.Now()
 	rm.DeletionTimestamp = &now
 	mock := &mockService{
-		dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
+		observeFn: func(context.Context, snowflake.AccountObjectIdentifier) (*snowflake.ResourceMonitorObservation, error) {
+			return &snowflake.ResourceMonitorObservation{Exists: true}, nil
+		}, dropFn: func(_ context.Context, _ snowflake.AccountObjectIdentifier) error {
 			return nil
 		},
 	}
 	r := newTestReconciler(mock, rm, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 	rec := r.Recorder.(*record.FakeRecorder)
+	testutil.BindManaged(t, r.Client, rm, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("myrm", "default"))
 	require.NoError(t, err)
 	events := testutil.DrainEvents(rec)

@@ -1,0 +1,40 @@
+# The platform owns the provider and platform/product Database.
+# Replace the account, role, region and UID pins for each environment.
+# Verify the provider and parent before unpausing orders/orders.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: ProviderConfig
+metadata:
+  name: orders
+  namespace: platform
+spec:
+  account: example-test
+  user: SVC_ORDERS_SCHEMA
+  role: ORDERS_SCHEMA
+  authenticationType: KeyPair
+  credentials:
+    secretRef:
+      name: orders-credentials
+      key: privateKey
+  allowedNamespaces: [orders]
+  allowedRefNamespaces: [platform]
+  allowedDatabases: [PRODUCT]
+  allowedSchemas: [PRODUCT.ORDERS]
+  delegation:
+    namespaceUID: REPLACE_ORDERS_NAMESPACE_UID
+    databaseRef: product
+    databaseUID: REPLACE_PRODUCT_DATABASE_UID
+    accountLocator: REPLACE_LOCATOR
+    region: AWS_EU_CENTRAL_1
+---
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: Schema
+metadata:
+  name: orders
+  namespace: orders
+spec:
+  name: ORDERS
+  providerRef: {name: orders, namespace: platform}
+  databaseRef: {name: product, namespace: platform}
+  comment: Orders data products
+  deletionPolicy: Orphan
+  paused: true

@@ -2,6 +2,7 @@
 # https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
 #
 # Binaries for programs and plugins
+/bin/
 *.exe
 *.exe~
 *.dll
@@ -35,9 +36,22 @@ snowplane_test_setup.sql
 # .idea/
 # .vscode/
 
-# Custom
-_prompts/
-BACKLOG*.md
-CONCEPT.md
-FINDINGS.md
+# Internal architecture notes and roadmap
+/concepts/
+
+# GitHub Spec Kit, ThreatSpec and local feature specifications
+/.specify/
+/specs/
+/.agents/skills/speckit-*/
+/.claude/skills/speckit-*/
+
+# Local upstream reports
+/FEEDBACK_*.md
+
+# macOS
 .DS_Store
+
+# Local Zola output and CRD-derived reference pages
+/site/public/
+/site/content/reference/*.md
+!/site/content/reference/_index.md

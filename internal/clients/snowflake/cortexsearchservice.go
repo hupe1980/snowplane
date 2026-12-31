@@ -304,7 +304,7 @@ func (c *CortexSearchServiceClient) ShowByID(ctx context.Context, name SchemaObj
 	}
 	defer closeRows(rows)
 
-	return scanCortexSearchServiceShowOutput(rows, name.Name())
+	return scanCortexSearchServiceShowOutput(rows, name)
 }
 
 // buildDescribeCortexSearchServiceSQL builds the DESCRIBE CORTEX SEARCH SERVICE SQL.
@@ -355,8 +355,8 @@ func (c *CortexSearchServiceClient) Observe(ctx context.Context, name SchemaObje
 }
 
 // scanCortexSearchServiceShowOutput scans SHOW CORTEX SEARCH SERVICES results for a matching row.
-func scanCortexSearchServiceShowOutput(rows *sql.Rows, name string) (*v1alpha1.CortexSearchServiceShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.CortexSearchServiceShowOutput, error) {
+func scanCortexSearchServiceShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.CortexSearchServiceShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.CortexSearchServiceShowOutput, error) {
 		return &v1alpha1.CortexSearchServiceShowOutput{
 			CreatedOn:    m["created_on"],
 			Name:         m["name"],

@@ -137,7 +137,7 @@ type CreateDatabaseOptions struct {
 	TraceLevel                 *string
 
 	// UseCreateOrAlter emits CREATE OR ALTER DATABASE instead of
-	// CREATE DATABASE IF NOT EXISTS. Requires Snowflake 2024+ support.
+	// CREATE DATABASE. Requires Snowflake 2024+ support.
 	UseCreateOrAlter bool
 }
 
@@ -413,9 +413,9 @@ func scanDatabaseShowOutput(rows *sql.Rows, name string) (*v1alpha1.DatabaseShow
 		rt, _ := parseInt32(m["retention_time"])
 
 		return &v1alpha1.DatabaseShowOutput{
-			CreatedOn:     m["created_on"],
-			Name:          m["name"],
-			Kind:          m["kind"],
+			CreatedOn: m["created_on"],
+			Name:      m["name"],
+			Kind:      m["kind"], Options: m["options"],
 			Comment:       m["comment"],
 			Owner:         m["owner"],
 			RetentionTime: rt,

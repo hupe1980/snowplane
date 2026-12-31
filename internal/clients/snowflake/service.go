@@ -109,14 +109,14 @@ func (c *ServiceClient) ShowByID(ctx context.Context, name SchemaObjectIdentifie
 	}
 	defer closeRows(rows)
 
-	return scanServiceShowOutput(rows, name.Name())
+	return scanServiceShowOutput(rows, name)
 }
 
 // Observe combines ShowByID into a ServiceObservation.
 func (c *ServiceClient) Observe(ctx context.Context, name SchemaObjectIdentifier) (*ServiceObservation, error) {
 	show, err := c.ShowByID(ctx, name)
 	if err != nil {
-		if IsObjectNotFound(err) || IsObjectNotExistOrNotAuthorized(err) {
+		if IsObjectNotFound(err) {
 			return &ServiceObservation{Exists: false}, nil
 		}
 
@@ -130,8 +130,8 @@ func (c *ServiceClient) Observe(ctx context.Context, name SchemaObjectIdentifier
 }
 
 // scanServiceShowOutput scans SHOW SERVICES results for a matching row.
-func scanServiceShowOutput(rows *sql.Rows, name string) (*v1alpha1.ServiceShowOutput, error) {
-	return ScanShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ServiceShowOutput, error) {
+func scanServiceShowOutput(rows *sql.Rows, name SchemaObjectIdentifier) (*v1alpha1.ServiceShowOutput, error) {
+	return scanScopedShowOutput(rows, name, func(m map[string]string) (*v1alpha1.ServiceShowOutput, error) {
 		minInstances, _ := parseInt32(m["min_instances"])
 		maxInstances, _ := parseInt32(m["max_instances"])
 

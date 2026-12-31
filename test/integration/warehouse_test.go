@@ -73,11 +73,11 @@ func TestWarehouse_CreateLifecycle(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Warehouse
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval, "warehouse should be cleaned up")
 }
 
-func TestWarehouse_UpdateTriggersAlter(t *testing.T) {
+func TestWarehouse_UpdateVerifiedFields(t *testing.T) {
 	resetMocks()
 
 	whK8s := "wh-alter-test"
@@ -98,9 +98,6 @@ func TestWarehouse_UpdateTriggersAlter(t *testing.T) {
 
 		return &snowflake.WarehouseObservation{Exists: false}, nil
 	})
-
-	// Warehouse supports CREATE OR ALTER, so updates go through the Create
-	// mock (CREATE OR ALTER) rather than the Alter mock.
 	warehouseMockSvc.SetCreate(func(_ context.Context, opts snowflake.CreateWarehouseOptions) error {
 		created.Store(true)
 
@@ -108,6 +105,12 @@ func TestWarehouse_UpdateTriggersAlter(t *testing.T) {
 			curComment.Store(*opts.Comment)
 		}
 
+		return nil
+	})
+	warehouseMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterWarehouseOptions) error {
+		if opts.Comment != nil {
+			curComment.Store(*opts.Comment)
+		}
 		return nil
 	})
 
@@ -134,9 +137,6 @@ func TestWarehouse_UpdateTriggersAlter(t *testing.T) {
 	newComment := "updated warehouse comment"
 	current.Spec.Comment = &newComment
 	require.NoError(t, k8sClient.Update(ctx, &current))
-
-	// CREATE OR ALTER is the default for Warehouse, so the Create mock
-	// handles the update. Verify the status reflects the new comment.
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Warehouse
 		if err := k8sClient.Get(ctx, key, &obj); err != nil {
@@ -153,7 +153,7 @@ func TestWarehouse_UpdateTriggersAlter(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Warehouse
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -207,7 +207,7 @@ func TestWarehouse_DeleteWithOrphanPolicy(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Warehouse
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
@@ -233,9 +233,6 @@ func TestWarehouse_DriftDetection(t *testing.T) {
 
 		return &snowflake.WarehouseObservation{Exists: false}, nil
 	})
-
-	// Warehouse supports CREATE OR ALTER, so drift correction goes through
-	// the Create mock rather than the Alter mock.
 	warehouseMockSvc.SetCreate(func(_ context.Context, opts snowflake.CreateWarehouseOptions) error {
 		created.Store(true)
 
@@ -243,6 +240,12 @@ func TestWarehouse_DriftDetection(t *testing.T) {
 			curComment.Store(*opts.Comment)
 		}
 
+		return nil
+	})
+	warehouseMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterWarehouseOptions) error {
+		if opts.Comment != nil {
+			curComment.Store(*opts.Comment)
+		}
 		return nil
 	})
 
@@ -264,8 +267,6 @@ func TestWarehouse_DriftDetection(t *testing.T) {
 
 	// Simulate external drift.
 	curComment.Store("externally changed")
-
-	// Warehouse supports CREATE OR ALTER, so drift correction goes through
 	// the Create mock. Verify the comment is restored to the desired value.
 	require.Eventually(t, func() bool {
 		return curComment.Load().(string) == "drift warehouse comment"
@@ -280,7 +281,7 @@ func TestWarehouse_DriftDetection(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Warehouse
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -333,7 +334,7 @@ func TestWarehouse_Adoption_FailIfExists(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &cleanup))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.Warehouse{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.Warehouse{})
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -363,8 +364,8 @@ func TestWarehouse_Adoption_AdoptSuccess(t *testing.T) {
 
 		return conditions.IsTrue(&obj, snowplanev1alpha1.TypeReady) &&
 			conditions.IsTrue(&obj, snowplanev1alpha1.TypeSynced) &&
-			obj.Annotations[snowplanev1alpha1.AnnotationLateInitialized] == "true"
-	}, defaultTimeout, defaultInterval, "adopted warehouse should become Ready with LateInitialized")
+			obj.Status.Binding != nil && obj.Status.Binding.Origin == "Adopt"
+	}, defaultTimeout, defaultInterval, "adopted warehouse should become Ready with verified adoption")
 
 	var result snowplanev1alpha1.Warehouse
 	require.NoError(t, k8sClient.Get(ctx, key, &result))
@@ -377,8 +378,9 @@ func TestWarehouse_Adoption_AdoptSuccess(t *testing.T) {
 	assert.Equal(t, result.Generation, result.Status.ObservedGeneration)
 	assert.False(t, conditions.IsTerminal(&result))
 
-	// Verify LateInitialized annotation.
-	assert.Equal(t, "true", result.Annotations[snowplanev1alpha1.AnnotationLateInitialized])
+	// Adoption preserves omitted fields.
+	assert.Nil(t, result.Spec.Comment)
+	assert.Empty(t, result.Annotations[snowplanev1alpha1.AnnotationLateInitialized])
 
 	// Cleanup.
 	warehouseMockSvc.SetDrop(func(_ context.Context, _ snowflake.AccountObjectIdentifier) error { return nil })
@@ -386,7 +388,7 @@ func TestWarehouse_Adoption_AdoptSuccess(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &result))
 
 	require.Eventually(t, func() bool {
-		return k8sClient.Get(ctx, key, &snowplanev1alpha1.Warehouse{}) != nil
+		return isDeleted(key, &snowplanev1alpha1.Warehouse{})
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -440,8 +442,6 @@ func TestWarehouse_StructuralDriftDetection(t *testing.T) {
 
 		return &snowflake.WarehouseObservation{Exists: false}, nil
 	})
-
-	// Warehouse uses CREATE OR ALTER, so drift correction goes through Create.
 	warehouseMockSvc.SetCreate(func(_ context.Context, opts snowflake.CreateWarehouseOptions) error {
 		created.Store(true)
 
@@ -449,6 +449,12 @@ func TestWarehouse_StructuralDriftDetection(t *testing.T) {
 			curSize.Store(*opts.WarehouseSize)
 		}
 
+		return nil
+	})
+	warehouseMockSvc.SetAlter(func(_ context.Context, opts snowflake.AlterWarehouseOptions) error {
+		if opts.WarehouseSize != nil {
+			curSize.Store(*opts.WarehouseSize)
+		}
 		return nil
 	})
 
@@ -473,8 +479,6 @@ func TestWarehouse_StructuralDriftDetection(t *testing.T) {
 
 	// Simulate external structural drift: warehouse size changed in Snowflake.
 	curSize.Store("XLARGE")
-
-	// Wait for reconciler to detect drift and correct it via CREATE OR ALTER.
 	require.Eventually(t, func() bool {
 		return curSize.Load().(string) == "SMALL"
 	}, defaultTimeout, defaultInterval, "structural drift on warehouse size should be detected and corrected")
@@ -498,6 +502,6 @@ func TestWarehouse_StructuralDriftDetection(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.Warehouse
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }

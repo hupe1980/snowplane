@@ -21,7 +21,7 @@ func TestBuildCreateStorageIntegrationAWSSQL(t *testing.T) {
 
 		got, err := buildCreateStorageIntegrationAWSSQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE STORAGE INTEGRATION IF NOT EXISTS "MY_AWS_INT"`)
+		assert.Contains(t, got, `CREATE STORAGE INTEGRATION "MY_AWS_INT"`)
 		assert.Contains(t, got, "TYPE = 'EXTERNAL_STAGE'")
 		assert.Contains(t, got, "STORAGE_PROVIDER = 'S3'")
 		assert.Contains(t, got, "STORAGE_AWS_ROLE_ARN")

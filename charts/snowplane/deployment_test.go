@@ -7,18 +7,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
 // helmTemplateShow renders a single Helm template file and returns the YAML output.
 func helmTemplateShow(t *testing.T, templateFile string, setFlags ...string) string {
 	t.Helper()
 
-	root := repoRoot(t)
-	chartDir := root + "/charts/snowplane"
-
 	args := make([]string, 0, 5+2*len(setFlags))
 	args = append(args,
-		"template", "snowplane", chartDir,
+		"template", "snowplane", ".",
 		"--show-only", "templates/"+templateFile,
 	)
 
@@ -196,7 +195,7 @@ func TestDeployment_PriorityClassName(t *testing.T) {
 func TestDeployment_WorkloadIdentity(t *testing.T) {
 	t.Parallel()
 
-	out := helmTemplateShow(t, "deployment.yaml", "workloadIdentity.enabled=true")
+	out := helmTemplateShow(t, "deployment.yaml", "workloadIdentity.enabled=true", "workloadIdentity.audience=example")
 	assert.Contains(t, out, "snowflake-token")
 	assert.Contains(t, out, "serviceAccountToken")
 	assert.Contains(t, out, "volumeMounts:")
@@ -374,4 +373,69 @@ func TestGrafanaDashboard_CustomAnnotations(t *testing.T) {
 		"grafana.dashboard.annotations.source=snowplane",
 	)
 	assert.Contains(t, out, "source: snowplane")
+}
+
+func TestMetricsDisabled(t *testing.T) {
+	settings := []string{"metrics.enabled=false", "metrics.serviceMonitor.enabled=true", "metrics.prometheusRule.enabled=true"}
+	deployment := helmTemplateShow(t, "deployment.yaml", settings...)
+	assert.Contains(t, deployment, "--metrics-bind-address=0")
+	assert.NotContains(t, deployment, "name: metrics")
+	assert.NotContains(t, helmTemplateShow(t, "networkpolicy.yaml", settings...), "port: 8080")
+	for _, file := range []string{"service-metrics.yaml", "servicemonitor.yaml", "prometheusrule.yaml"} {
+		assert.Empty(t, helmTemplateShow(t, file, settings...), file)
+	}
+}
+
+func TestDeploymentOverrides(t *testing.T) {
+	deployment := helmTemplateShow(t, "deployment.yaml", "metrics.containerPort=9090", "healthProbes.containerPort=9091",
+		"controller.enableSQLStatement=true", "controller.sqlStatementDenylist=DROP USER")
+	assert.Contains(t, deployment, "--metrics-bind-address=:9090")
+	assert.Contains(t, deployment, "--health-probe-bind-address=:9091")
+	assert.Contains(t, deployment, "--enable-sql-statement")
+	assert.Contains(t, deployment, "--sql-statement-denylist=DROP USER")
+
+	pdb := helmTemplateShow(t, "pdb.yaml", "podDisruptionBudget.minAvailable=1")
+	assert.Contains(t, pdb, "minAvailable: 1")
+	assert.NotContains(t, pdb, "maxUnavailable:")
+}
+
+func TestWebhook(t *testing.T) {
+	for _, settings := range [][]string{
+		{"webhook.enabled=true"},
+		{"webhook.enabled=true", "webhook.certManager.enabled=false", "webhook.caBundle=Y2E="},
+	} {
+		out := helmTemplateShow(t, "webhook-validating.yaml", settings...)
+		var conf admissionv1.ValidatingWebhookConfiguration
+		require.NoError(t, yaml.UnmarshalStrict([]byte(out), &conf))
+		require.Len(t, conf.Webhooks, 1)
+		service := conf.Webhooks[0].ClientConfig.Service
+		require.NotNil(t, service)
+		require.NotNil(t, service.Path)
+		assert.Equal(t, "/validate-ownership", *service.Path)
+		if len(settings) == 1 {
+			assert.NotEmpty(t, conf.Annotations["cert-manager.io/inject-ca-from"])
+		} else {
+			assert.Equal(t, []byte("ca"), conf.Webhooks[0].ClientConfig.CABundle)
+		}
+	}
+	cert := helmTemplateShow(t, "webhook-certificate.yaml", "webhook.enabled=true",
+		"webhook.certManager.issuerRef.name=internal-ca", "webhook.certManager.issuerRef.kind=ClusterIssuer")
+	assert.NotContains(t, cert, "kind: Issuer")
+	assert.Contains(t, cert, "kind: ClusterIssuer")
+	assert.Contains(t, cert, "name: internal-ca")
+}
+
+func TestInvalidCombinations(t *testing.T) {
+	for _, tc := range []struct {
+		values, message string
+	}{
+		{"replicaCount=2,leaderElection.enabled=false", "leaderElection.enabled is required for multiple replicas"},
+		{"workloadIdentity.enabled=true", "workloadIdentity.audience is required"},
+		{"rbac.secrets.read=false,rbac.secrets.write=true", "rbac.secrets.write requires rbac.secrets.read"},
+		{"sharding.enabled=true,sharding.shardID=2,sharding.shardCount=2", "sharding.shardID must be less than sharding.shardCount"},
+	} {
+		out, err := exec.Command("helm", "template", "snowplane", ".", "--set", tc.values).CombinedOutput()
+		require.Error(t, err)
+		assert.Contains(t, string(out), tc.message)
+	}
 }

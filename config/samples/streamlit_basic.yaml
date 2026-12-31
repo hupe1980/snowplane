@@ -2,9 +2,10 @@ apiVersion: snowplane.hupe1980.github.io/v1alpha1
 kind: Streamlit
 metadata:
   name: streamlit-sample
+  namespace: snowplane-system
 spec:
   providerRef:
-    name: snowplane-provider
+    name: default
   name: MY_STREAMLIT_APP
   databaseName: MY_DATABASE
   schemaName: MY_SCHEMA

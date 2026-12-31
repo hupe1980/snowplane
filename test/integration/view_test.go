@@ -26,8 +26,7 @@ func TestView_CreateLifecycle(t *testing.T) {
 	sfSchema := "VIEW_CREATE_SCHEMA"
 	viewK8s := "view-create-test"
 	sfView := "VIEW_CREATE_TEST"
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 	var created atomic.Bool
 	viewMockSvc.SetObserve(func(_ context.Context, id snowflake.SchemaObjectIdentifier) (*snowflake.ViewObservation, error) {
 		if created.Load() {
@@ -73,7 +72,7 @@ func TestView_CreateLifecycle(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &result))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.View
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval, "view should be cleaned up")
 }
 
@@ -85,8 +84,7 @@ func TestView_CreateSecure(t *testing.T) {
 	sfSchema := "VIEW_SECURE_SCHEMA"
 	viewK8s := "view-secure-test"
 	sfView := "VIEW_SECURE_TEST"
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 	var created atomic.Bool
 	viewMockSvc.SetObserve(func(_ context.Context, _ snowflake.SchemaObjectIdentifier) (*snowflake.ViewObservation, error) {
 		if created.Load() {
@@ -119,7 +117,7 @@ func TestView_CreateSecure(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &result))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.View
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -147,7 +145,7 @@ func TestView_WaitForSchemaReady(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &result))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.View
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -159,8 +157,7 @@ func TestView_UpdateTriggersAlter(t *testing.T) {
 	sfSchema := "VIEW_ALTER_SCHEMA"
 	viewK8s := "view-alter-test"
 	sfView := "VIEW_ALTER_TEST"
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 	var (
 		created    atomic.Bool
 		altered    atomic.Bool
@@ -223,7 +220,7 @@ func TestView_UpdateTriggersAlter(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &current))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.View
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 }
 
@@ -235,8 +232,7 @@ func TestView_DeleteWithOrphanPolicy(t *testing.T) {
 	sfSchema := "VIEW_ORPHAN_SCHEMA"
 	viewK8s := "view-orphan-test"
 	sfView := "VIEW_ORPHAN_TEST"
-	_, _, cleanupParents := setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
-	defer cleanupParents()
+	setupReadyDatabaseAndSchema(t, dbK8s, sfDB, schemaK8s, sfSchema)
 	var (
 		created atomic.Bool
 		dropped atomic.Bool
@@ -271,7 +267,7 @@ func TestView_DeleteWithOrphanPolicy(t *testing.T) {
 	require.NoError(t, k8sClient.Delete(ctx, &current))
 	require.Eventually(t, func() bool {
 		var obj snowplanev1alpha1.View
-		return k8sClient.Get(ctx, key, &obj) != nil
+		return isDeleted(key, &obj)
 	}, defaultTimeout, defaultInterval)
 	assert.False(t, dropped.Load(), "Snowflake DROP should not be called with Orphan policy")
 }

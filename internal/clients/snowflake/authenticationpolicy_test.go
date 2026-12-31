@@ -23,7 +23,7 @@ func TestBuildCreateAuthenticationPolicySQL(t *testing.T) {
 		}
 		got, err := buildCreateAuthenticationPolicySQL(opts)
 		require.NoError(t, err)
-		assert.Contains(t, got, `CREATE AUTHENTICATION POLICY IF NOT EXISTS "DB"."SCH"."MY_AUTH_POLICY"`)
+		assert.Contains(t, got, `CREATE AUTHENTICATION POLICY "DB"."SCH"."MY_AUTH_POLICY"`)
 	})
 
 	t.Run("WithAuthenticationMethods", func(t *testing.T) {

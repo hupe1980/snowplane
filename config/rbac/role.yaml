@@ -4,33 +4,18 @@ kind: ClusterRole
 metadata:
   name: snowplane-controller-role
 rules:
-# Core resources — Secrets: read for ProviderConfig credentials,
-# create/update/patch for FieldExport targets, delete for cleanup
-# of empty FieldExport-managed Secrets only (labeled managed-by:snowplane-fieldexport).
+# Controller caches and namespace-based provider policy.
+# Grant FieldExport writes separately in target namespaces.
 - apiGroups:
   - ""
   resources:
   - secrets
-  verbs:
-  - get
-  - list
-  - watch
-  - create
-  - update
-  - patch
-  - delete
-- apiGroups:
-  - ""
-  resources:
   - configmaps
+  - namespaces
   verbs:
   - get
   - list
   - watch
-  - create
-  - update
-  - patch
-  - delete
 - apiGroups:
   - ""
   resources:
@@ -46,16 +31,6 @@ rules:
   verbs:
   - create
   - patch
-# Leader election.
-- apiGroups:
-  - coordination.k8s.io
-  resources:
-  - leases
-  verbs:
-  - get
-  - create
-  - update
-# Snowplane CRDs - full lifecycle.
 - apiGroups:
   - snowplane.hupe1980.github.io
   resources:
@@ -96,6 +71,7 @@ rules:
   - externalvolumes
   - cortexsearchservices
   - gitrepositories
+  - dbtprojects
   - streamlits
   - saml2integrations
   - scimintegrations
@@ -195,6 +171,7 @@ rules:
   - externalvolumes/status
   - cortexsearchservices/status
   - gitrepositories/status
+  - dbtprojects/status
   - streamlits/status
   - saml2integrations/status
   - scimintegrations/status
@@ -290,6 +267,7 @@ rules:
   - externalvolumes/finalizers
   - cortexsearchservices/finalizers
   - gitrepositories/finalizers
+  - dbtprojects/finalizers
   - streamlits/finalizers
   - saml2integrations/finalizers
   - scimintegrations/finalizers

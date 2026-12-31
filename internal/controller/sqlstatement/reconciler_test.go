@@ -66,7 +66,7 @@ func newTestSQLStatement(name, namespace string) *snowplanev1alpha1.SQLStatement
 			Generation: 1,
 		},
 		Spec: snowplanev1alpha1.SQLStatementSpec{
-			CommonSpec: snowplanev1alpha1.CommonSpec{
+			CommonSpec: snowplanev1alpha1.CommonSpec{DeletionPolicy: snowplanev1alpha1.DeletionPolicyDelete,
 				ProviderRef: snowplanev1alpha1.ProviderReference{
 					Name: "default-pc",
 				},
@@ -173,10 +173,7 @@ func TestReconcile_Create_HappyPath(t *testing.T) {
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-create", "default"))
-	// Without observe SQL, post-create verify returns an error to trigger
-	// controller-runtime exponential backoff.
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not yet observable")
+	require.NoError(t, err)
 
 	assert.Equal(t, "CREATE TABLE IF NOT EXISTS test_table (id INT)", executedSQL)
 
@@ -260,6 +257,7 @@ func TestReconcile_Create_AlreadyExists(t *testing.T) {
 	stmt.Status.ObservedGeneration = 1 // Already reconciled — skip adoption path.
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, stmt, r.Adapter)
 	res, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-exists", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, res.RequeueAfter)
@@ -288,9 +286,11 @@ func TestReconcile_Delete_WithRevert(t *testing.T) {
 	stmt.DeletionTimestamp = &now
 	stmt.Finalizers = []string{finalizerName}
 	stmt.Spec.Revert = ptr("DROP TABLE test_table")
+	stmt.Spec.DangerousAllowDestructive = true
 
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, stmt, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-delete", "default"))
 	require.NoError(t, err)
 
@@ -318,6 +318,7 @@ func TestReconcile_Delete_NoRevert(t *testing.T) {
 
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, stmt, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-delete-norevert", "default"))
 	require.NoError(t, err)
 	assert.False(t, revertCalled)
@@ -338,9 +339,11 @@ func TestReconcile_Delete_RevertFails(t *testing.T) {
 	stmt.DeletionTimestamp = &now
 	stmt.Finalizers = []string{finalizerName}
 	stmt.Spec.Revert = ptr("DROP TABLE test_table")
+	stmt.Spec.DangerousAllowDestructive = true
 
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, stmt, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-delete-fail", "default"))
 	require.Error(t, err)
 }
@@ -371,6 +374,7 @@ func TestReconcile_Observe_WithExpectations_Matched(t *testing.T) {
 
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, stmt, r.Adapter)
 	res, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-expect", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, res.RequeueAfter)
@@ -408,14 +412,12 @@ func TestReconcile_Observe_NoObserveSQL(t *testing.T) {
 
 	stmt := newTestSQLStatement("test-no-observe", "default")
 	stmt.Finalizers = []string{finalizerName}
-	// No Observe SQL — should always enter create path.
+	// The first execution has no recorded hash.
 
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-no-observe", "default"))
-	// Without observe SQL, post-create verify returns an error for exponential backoff.
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not yet observable")
+	require.NoError(t, err)
 	assert.True(t, executeCalled)
 }
 
@@ -463,7 +465,7 @@ func TestValidateImmutableFields_ForceNew(t *testing.T) {
 	}
 
 	err := validateImmutableFields(context.Background(), stmt)
-	assert.NoError(t, err) // Should skip validation with force-new annotation.
+	assert.ErrorContains(t, err, "immutable")
 }
 
 // --- Identifier ---
@@ -519,6 +521,7 @@ func TestReconcile_NoObserve_AlreadyExecuted_SkipsReExecution(t *testing.T) {
 
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, stmt, r.Adapter)
 	res, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-no-reexec", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, res.RequeueAfter)
@@ -544,9 +547,7 @@ func TestReconcile_NoObserve_FirstExecution_ExecutesSQL(t *testing.T) {
 	r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("test-first-exec", "default"))
-	// Without observe SQL, post-create verify returns an error for exponential backoff.
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not yet observable")
+	require.NoError(t, err)
 	assert.Equal(t, "CREATE TABLE IF NOT EXISTS test_table (id INT)", executedSQL)
 }
 
@@ -720,9 +721,7 @@ func TestReconcile_Create_DenylistAllowed(t *testing.T) {
 	r := newTestReconcilerWithDenylist(dl, mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
 	_, reconcileErr := r.Reconcile(context.Background(), testutil.ReconcileReq("test-allowed", "default"))
-	// Without observe SQL, post-create verify returns an error for exponential backoff.
-	require.Error(t, reconcileErr)
-	assert.Contains(t, reconcileErr.Error(), "not yet observable")
+	require.NoError(t, reconcileErr)
 	assert.Equal(t, "CREATE TABLE IF NOT EXISTS safe_table (id INT)", executedSQL, "execute should proceed for allowed SQL")
 }
 
@@ -752,10 +751,13 @@ func TestReconcile_Delete_DenylistBlocked(t *testing.T) {
 
 	r := newTestReconcilerWithDenylist(dl, mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, stmt, r.Adapter)
 	res, reconcileErr := r.Reconcile(context.Background(), testutil.ReconcileReq("test-del-blocked", "default"))
 	require.NoError(t, reconcileErr, "terminal error should not be returned as reconcile error")
 	assert.Equal(t, ctrl.Result{}, res, "should not requeue on terminal error")
 	assert.False(t, reverted, "revert must NOT be called when denylist blocks")
+	require.NoError(t, r.Client.Get(t.Context(), client.ObjectKeyFromObject(stmt), stmt))
+	require.Equal(t, snowplanev1alpha1.BindingManaged, stmt.Status.Binding.Phase)
 }
 
 // --- CRNotFound ---
@@ -772,4 +774,52 @@ func TestReconcile_CRNotFound(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, res)
+}
+
+func TestUncertainSQLNeverReplays(t *testing.T) {
+	for _, revert := range []bool{false, true} {
+		stmt := newTestSQLStatement("uncertain", "default")
+		stmt.Finalizers = []string{finalizerName}
+		if revert {
+			now := metav1.Now()
+			stmt.DeletionTimestamp = &now
+			stmt.Spec.Revert = ptr("CALL cleanup()")
+		}
+		calls := 0
+		uncertain := func(context.Context, string) error { calls++; return context.DeadlineExceeded }
+		mock := &mockService{executeFn: uncertain, revertFn: uncertain}
+		r := newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+		if revert {
+			testutil.BindManaged(t, r.Client, stmt, r.Adapter)
+		}
+		req := testutil.ReconcileReq(stmt.Name, stmt.Namespace)
+		_, err := r.Reconcile(t.Context(), req)
+		require.Error(t, err)
+		require.Equal(t, 1, calls)
+		require.NoError(t, r.Client.Get(t.Context(), req.NamespacedName, stmt))
+		require.NotNil(t, stmt.Status.Binding)
+		// Reconstruct the controller with only the saved resource and credentials.
+		r = newTestReconciler(mock, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+		_, err = r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		require.Equal(t, 1, calls)
+		require.NoError(t, r.Client.Get(t.Context(), req.NamespacedName, stmt))
+		require.Equal(t, snowplanev1alpha1.ReasonOperationUncertain, apimeta.FindStatusCondition(stmt.Status.Conditions, snowplanev1alpha1.TypeReady).Reason)
+	}
+}
+
+func TestExecuteOnceWithoutObserve(t *testing.T) {
+	stmt := newTestSQLStatement("write-once", "default")
+	stmt.Finalizers = []string{finalizerName}
+	calls := 0
+	r := newTestReconciler(&mockService{executeFn: func(context.Context, string) error { calls++; return nil }}, stmt, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	req := testutil.ReconcileReq(stmt.Name, stmt.Namespace)
+	for range 2 {
+		_, err := r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+	}
+	require.Equal(t, 1, calls)
+	require.NoError(t, r.Client.Get(t.Context(), req.NamespacedName, stmt))
+	require.Equal(t, snowplanev1alpha1.BindingManaged, stmt.Status.Binding.Phase)
+	require.Equal(t, metav1.ConditionTrue, apimeta.FindStatusCondition(stmt.Status.Conditions, snowplanev1alpha1.TypeReady).Status)
 }

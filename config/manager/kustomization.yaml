@@ -3,5 +3,6 @@ kind: Kustomization
 
 resources:
   - manager.yaml
+  - ../rbac
   - pdb.yaml
   - networkpolicy.yaml

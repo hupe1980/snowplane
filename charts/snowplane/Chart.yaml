@@ -1,11 +1,12 @@
 apiVersion: v2
 name: snowplane
-description: A Kubernetes-native control plane for Snowflake resources
+description: Kubernetes operator for managing Snowflake resources with YAML and GitOps
 type: application
 version: 0.1.0
-appVersion: "0.1.0"
+appVersion: "v0.1.0"
 kubeVersion: ">= 1.26.0-0"
-home: https://github.com/hupe1980/snowplane
+home: https://hupe1980.github.io/snowplane/
+icon: https://hupe1980.github.io/snowplane/mark.svg
 sources:
   - https://github.com/hupe1980/snowplane
 maintainers:

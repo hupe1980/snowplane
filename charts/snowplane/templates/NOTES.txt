@@ -1,49 +1,30 @@
-Snowplane has been installed! 🎉
+Inspect the Snowplane controller
 
-{{- if .Values.leaderElection.enabled }}
-Leader election is enabled — only one replica will be active at a time.
-{{- end }}
+  kubectl rollout status deployment/{{ include "snowplane.fullname" . }} -n {{ .Release.Namespace }}
+  kubectl logs deployment/{{ include "snowplane.fullname" . }} -n {{ .Release.Namespace }} -f
 
-1. Check the controller status:
+Choose one ProviderConfig from config/samples and replace the example account,
+user and role with values for your Snowflake account. Put the ProviderConfig
+and its managed resources in the same watched namespace. Adjust this default
+if you changed the namespace in the samples.
 
-   kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/name={{ include "snowplane.name" . }}
+  NAMESPACE=snowplane-system
+{{ if .Values.rbac.secrets.read }}
+For providerconfig_keypair.yaml, create the matching Secret there first
 
-2. View controller logs:
+  kubectl create secret generic snowflake-credentials --from-file=privateKey=./rsa_key.p8 -n "$NAMESPACE"
+{{ else }}
+This installation has Secret watches disabled. Use providerconfig_wif.yaml
+with a configured workload identity.
+{{ end }}
+After applying the provider manifest, check its Ready condition
 
-   kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/name={{ include "snowplane.name" . }} -f
+  kubectl wait --for=condition=Ready providerconfig/default -n "$NAMESPACE" --timeout=2m
+  kubectl describe providerconfig/default -n "$NAMESPACE"
+{{ if and .Values.metrics.enabled .Values.metrics.service.enabled }}
+Read controller metrics with a local port forward
 
-3. Create a ProviderConfig to connect to your Snowflake account:
-
-   cat <<EOF | kubectl apply -f -
-   apiVersion: snowplane.hupe1980.github.io/v1alpha1
-   kind: ProviderConfig
-   metadata:
-     name: default
-   spec:
-     account: "<your-account>"
-     region: "<your-region>"
-     user: "<your-user>"
-     role: "SYSADMIN"
-     warehouse: "COMPUTE_WH"
-     authenticationType: KeyPair
-     credentials:
-       secretRef:
-         name: snowflake-creds
-         key: privateKey
-   EOF
-
-4. Verify connectivity:
-
-   kubectl get providerconfigs
-
-{{- if .Values.metrics.enabled }}
-
-5. Prometheus metrics are available at {{ .Values.metrics.bindAddress }}/metrics
-{{- if .Values.metrics.serviceMonitor.enabled }}
-   A ServiceMonitor has been created for automatic Prometheus scraping.
-{{- else }}
-   To enable automatic Prometheus scraping, set metrics.serviceMonitor.enabled=true
-{{- end }}
-{{- end }}
-
-For more information, visit: https://github.com/hupe1980/snowplane
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "snowplane.fullname" . }}-metrics 8080:{{ .Values.metrics.service.port }}
+  curl http://localhost:8080/metrics
+{{ end }}
+Guide: https://hupe1980.github.io/snowplane/getting-started/

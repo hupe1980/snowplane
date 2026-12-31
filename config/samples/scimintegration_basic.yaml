@@ -1,0 +1,15 @@
+# Paused template. Review privileges, dependencies and costs before enabling.
+apiVersion: snowplane.hupe1980.github.io/v1alpha1
+kind: SCIMIntegration
+metadata:
+  name: orders-scimintegration
+  namespace: snowplane-system
+spec:
+  providerRef:
+    name: default
+  paused: true
+  deletionPolicy: Orphan
+  name: ORDERS_SCIMINTEGRATION
+  runAsRole: OKTA_PROVISIONER
+  scimClient: OKTA
+  enabled: false

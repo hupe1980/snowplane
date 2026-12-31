@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -81,10 +83,10 @@ func newTestSecret(name, namespace string) *snowplanev1alpha1.SecretWithGenericS
 				DeletionPolicy: snowplanev1alpha1.DeletionPolicyDelete,
 				ProviderRef:    snowplanev1alpha1.ProviderReference{Name: "default-pc"},
 			},
-			Name:         "MY_SECRET",
-			DatabaseName: testutil.Ptr("MY_DB"),
-			SchemaName:   testutil.Ptr("MY_SCHEMA"),
-			SecretString: "my-secret-value",
+			Name:            "MY_SECRET",
+			DatabaseName:    testutil.Ptr("MY_DB"),
+			SchemaName:      testutil.Ptr("MY_SCHEMA"),
+			SecretStringRef: snowplanev1alpha1.SecretKeyReference{Name: "source", Key: "payload"},
 		},
 	}
 }
@@ -116,6 +118,7 @@ func newTestReconciler(mock *mockService, objs ...runtime.Object) *reconciler.Ge
 		cb = cb.WithRuntimeObjects(obj)
 	}
 
+	cb = cb.WithRuntimeObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "source", Namespace: "default", UID: "source-uid"}, Data: map[string][]byte{"payload": []byte("my-secret-value")}})
 	c := cb.Build()
 	factory := testutil.NewTestClientFactory()
 	rec := record.NewFakeRecorder(100)
@@ -273,6 +276,7 @@ func TestReconcile_UpdateNoChanges(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, reconciler.DefaultRequeueInterval, result.RequeueAfter)
@@ -306,6 +310,7 @@ func TestReconcile_UpdateCommentChanged(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 
@@ -338,6 +343,7 @@ func TestReconcile_AlterFails(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "alter failed")
@@ -370,6 +376,7 @@ func TestReconcile_Delete(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.True(t, dropCalled)
@@ -399,6 +406,7 @@ func TestReconcile_DeleteOrphanPolicy(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.False(t, dropCalled)
@@ -425,6 +433,7 @@ func TestReconcile_DeleteDropFails(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	_, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "drop failed")
@@ -460,6 +469,7 @@ func TestReconcile_ImmutableName(t *testing.T) {
 
 	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
 
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
 	result, err := r.Reconcile(context.Background(), testutil.ReconcileReq("mysecret", "default"))
 	require.NoError(t, err)
 	assert.Equal(t, ctrl.Result{}, result)
@@ -479,7 +489,7 @@ func TestBuildCreateOptions(t *testing.T) {
 	obj := newTestSecret("mysecret", "default")
 	id := snowflake.NewSchemaObjectIdentifier("MY_DB", "MY_SCHEMA", "MY_SECRET")
 
-	opts := buildCreateOptions(obj, id)
+	opts := buildCreateOptions(obj, id, "my-secret-value")
 	assert.Equal(t, snowflake.SecretTypeGenericString, opts.SecretType)
 	assert.Equal(t, "my-secret-value", opts.SecretString)
 }
@@ -491,7 +501,7 @@ func TestBuildCreateOptions_WithComment(t *testing.T) {
 	obj.Spec.Comment = testutil.Ptr("my comment")
 	id := snowflake.NewSchemaObjectIdentifier("MY_DB", "MY_SCHEMA", "MY_SECRET")
 
-	opts := buildCreateOptions(obj, id)
+	opts := buildCreateOptions(obj, id, "my-secret-value")
 	require.NotNil(t, opts.Comment)
 	assert.Equal(t, "my comment", *opts.Comment)
 }
@@ -600,4 +610,50 @@ func TestReconcile_EventEmission_Create(t *testing.T) {
 	require.Len(t, events, 1)
 	assert.Contains(t, events[0], "Normal")
 	assert.Contains(t, events[0], "Creating")
+}
+
+func TestCredentialRotation(t *testing.T) {
+	ctx := t.Context()
+	obj := newTestSecret("mysecret", "default")
+	obj.Finalizers = []string{finalizerName}
+	obj.Status.DatabaseName = "MY_DB"
+	obj.Status.SchemaName = "MY_SCHEMA"
+	writes := 0
+	mock := &mockService{
+		observeFn: func(context.Context, snowflake.SchemaObjectIdentifier) (*snowflake.SecretObservation, error) {
+			return successfulObservation(), nil
+		},
+		alterFn: func(_ context.Context, opts snowflake.AlterSecretOptions) error {
+			writes++
+			require.NotNil(t, opts.SecretString)
+			if writes == 1 {
+				require.Equal(t, "my-secret-value", *opts.SecretString)
+			} else {
+				require.Equal(t, "rotated-canary", *opts.SecretString)
+			}
+			return nil
+		},
+	}
+	r := newTestReconciler(mock, obj, testutil.NewTestPC("default"), testutil.NewTestSecret("default"))
+	testutil.BindManaged(t, r.Client, obj, r.Adapter)
+	req := testutil.ReconcileReq("mysecret", "default")
+	run := func() {
+		_, err := r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, r.Client.Get(ctx, req.NamespacedName, obj))
+		require.NotEmpty(t, obj.Status.CredentialVersion)
+		require.NotContains(t, fmt.Sprint(obj), "rotated-canary")
+	}
+	run()
+	run()
+	require.Equal(t, 1, writes)
+	var key corev1.Secret
+	require.NoError(t, r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "source"}, &key))
+	key.Data["payload"] = []byte("rotated-canary")
+	require.NoError(t, r.Client.Update(ctx, &key))
+	previous := obj.Status.CredentialVersion
+	run()
+	require.NotEqual(t, previous, obj.Status.CredentialVersion)
+	run()
+	require.Equal(t, 2, writes)
 }

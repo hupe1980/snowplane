@@ -29,12 +29,14 @@ type SQLStatementExpectation struct {
 // typed CRDs (Database, Schema, etc.) whenever possible.
 //
 // +kubebuilder:validation:XValidation:rule="has(oldSelf.useRole) == has(self.useRole) && (!has(self.useRole) || self.useRole == oldSelf.useRole)",message="spec.useRole is immutable (delete and recreate the resource to change)"
+// +kubebuilder:validation:XValidation:rule="self.execute == oldSelf.execute",message="spec.execute is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.revert) == has(oldSelf.revert) && (!has(self.revert) || self.revert == oldSelf.revert)",message="spec.revert is immutable"
 type SQLStatementSpec struct {
 	CommonSpec `json:",inline"`
 
 	// Execute is the SQL statement to run when creating the resource.
 	// For idempotent statements, use IF NOT EXISTS or CREATE OR REPLACE patterns.
-	// Multi-statement SQL (separated by semicolons) is supported.
+	// The driver requires exactly one statement per call.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=65536
 	Execute string `json:"execute"`
@@ -48,7 +50,7 @@ type SQLStatementSpec struct {
 	// +kubebuilder:validation:MaxLength=65536
 	Revert *string `json:"revert,omitempty"`
 
-	// Observe is a SQL query whose result set is used for existence checks
+	// Observe is one SELECT, SHOW, DESCRIBE or DESC query for existence checks
 	// and drift detection. The resource is considered "existing" when the
 	// query returns at least one row matching all ObserveExpect expectations.
 	// When omitted, the resource is always considered "not observable" —
@@ -66,15 +68,6 @@ type SQLStatementSpec struct {
 	// +optional
 	// +listType=atomic
 	ObserveExpect []SQLStatementExpectation `json:"observeExpect,omitempty"`
-
-	// Idempotent indicates whether the execute SQL is safe to run multiple
-	// times (e.g. uses IF NOT EXISTS or CREATE OR REPLACE). This field is
-	// informational metadata for human operators and GitOps tooling — the
-	// reconciler prevents re-execution via the creation-initiated guard and
-	// status.executeHash tracking regardless of this field's value.
-	// +kubebuilder:default=false
-	// +optional
-	Idempotent bool `json:"idempotent,omitempty"`
 
 	// DangerousAllowDestructive must be set to true for execute or revert SQL
 	// that contains destructive keywords (DROP, TRUNCATE, DELETE, REMOVE).
@@ -102,8 +95,7 @@ type SQLStatementStatus struct {
 	ObserveResult *SQLStatementObserveResult `json:"observeResult,omitempty"`
 
 	// ExecuteHash is the SHA-256 hash of the execute SQL at the time of
-	// last successful execution. Used to detect spec.execute changes that
-	// require re-execution (force-new semantics).
+	// last successful execution. It also confirms execution without observe SQL.
 	ExecuteHash string `json:"executeHash,omitempty"`
 }
 
@@ -112,7 +104,6 @@ type SQLStatementStatus struct {
 // +kubebuilder:resource:categories=snowplane,shortName=sqlstmt
 // +kubebuilder:printcolumn:name="READY",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="SYNCED",type=string,JSONPath=`.status.conditions[?(@.type=="Synced")].status`
-// +kubebuilder:printcolumn:name="IDEMPOTENT",type=boolean,JSONPath=`.spec.idempotent`
 // +kubebuilder:printcolumn:name="PROVIDER",type=string,JSONPath=`.spec.providerRef.name`,priority=1
 // +kubebuilder:printcolumn:name="AGE",type=date,JSONPath=`.metadata.creationTimestamp`
 
