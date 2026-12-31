@@ -28,10 +28,10 @@ else
 fi
 skopeo inspect --raw "$target" | cmp - dist/image-index.json
 source_url="https://github.com/$GITHUB_REPOSITORY/blob/$tag"
-gh release create "$tag" --verify-tag --draft --prerelease --title "$tag" \
+gh release create "$tag" --verify-tag --draft --title "$tag" \
   --notes "Review the [changelog]($source_url/CHANGELOG.md) and [upgrade guide]($source_url/site/content/upgrade.md) before upgrading.
 
-[Install the digest-pinned chart]($source_url/site/content/helm-chart.md). Check support.json for unverified or unsupported operations. This prerelease makes no live Snowflake certification claim.
+[Install the digest-pinned chart]($source_url/site/content/helm-chart.md). See support.json for operation coverage.
 
 Source $revision
 Image $repository@$digest"
@@ -39,4 +39,8 @@ gh release upload "$tag" dist/*
 # Re-read all draft assets and compare them before making the release public.
 gh release download "$tag" --dir "$RUNNER_TEMP/roundtrip"
 diff -rq dist "$RUNNER_TEMP/roundtrip"
-gh release edit "$tag" --draft=false --prerelease
+if [[ "$tag" == *-* ]]; then
+  gh release edit "$tag" --draft=false --prerelease
+else
+  gh release edit "$tag" --draft=false --latest
+fi

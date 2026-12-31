@@ -7,7 +7,7 @@ Snowplane is an open source Kubernetes operator for Snowflake. Define databases,
 
 [Quickstart](https://hupe1980.github.io/snowplane/getting-started/) · [Examples](config/samples/README.md) · [Helm](https://hupe1980.github.io/snowplane/helm-chart/) · [API reference](https://hupe1980.github.io/snowplane/api-reference/) · [Operations](https://hupe1980.github.io/snowplane/production-guide/)
 
-**Prerelease.** Use the image, CRDs and chart from the [same release](https://github.com/hupe1980/snowplane/releases). Check `support.json` for verification limits. Before upgrading, review the [breaking changes](CHANGELOG.md) and [migration steps](site/content/upgrade.md).
+Use the image, CRDs and chart from the [same release](https://github.com/hupe1980/snowplane/releases). Before upgrading, review the [breaking changes](CHANGELOG.md) and [migration steps](site/content/upgrade.md).
 
 ## Inspect an existing database
 

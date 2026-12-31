@@ -143,7 +143,7 @@ func TestOCIRejectsChangedLayerAndWrongBuildIdentity(t *testing.T) {
 	require.ErrorContains(t, verifyOCI(path, id, digest, digests), "corrupt OCI blob")
 }
 
-// A prerelease cannot be upgraded by attaching an unchecked live report.
+// Attaching an unchecked live report cannot change verified coverage.
 // Tests deliberately keep the rest of the table byte-identical.
 func TestSupportRejectsInflatedEvidence(t *testing.T) {
 	id := identity{"v1.0.0-rc.1", sampleRevision}

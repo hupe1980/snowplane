@@ -49,7 +49,7 @@ func support(id identity, kinds []string) supportTable {
 	return table
 }
 
-// The prerelease path accepts only its own schema evidence. Reject edited
+// Packaging accepts only its own schema evidence. Reject edited
 // support rows even if somebody recalculates the artifact checksums.
 func checkSupport(id identity, dir string, kinds []string, write bool) error {
 	table, err := json.MarshalIndent(support(id, kinds), "", "  ")

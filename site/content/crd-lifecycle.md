@@ -6,7 +6,7 @@ weight = 250
 group = "Develop"
 +++
 
-Snowplane serves `snowplane.hupe1980.github.io/v1alpha1`. The operator is pre-release. Resource names, validation rules, defaults and status fields may change before a stable release.
+Snowplane serves `snowplane.hupe1980.github.io/v1alpha1`. Resource names, validation rules, defaults and status fields may change between releases while the API is in alpha.
 
 ## Inspect the installed API
 

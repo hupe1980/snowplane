@@ -12,7 +12,7 @@ The chart in `charts/snowplane/` installs the CRDs, a controller Deployment, ser
 
 ### Install a packaged release
 
-Choose a [prerelease](https://github.com/hupe1980/snowplane/releases) with a packaged chart. Use the GitHub CLI, jq and shasum to verify the assets in a fresh directory. Check `support.json` for the operations verified on that revision. The packaged chart pins the controller by digest and includes the matching CRDs.
+Choose a [release](https://github.com/hupe1980/snowplane/releases) with a packaged chart. Use the GitHub CLI, jq and shasum to verify the assets in a fresh directory. Check `support.json` for the operations verified on that revision. The packaged chart pins the controller by digest and includes the matching CRDs.
 
 ```sh
 tag=v0.1.1

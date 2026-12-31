@@ -8,8 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCrossResource_DatabaseSchemaRole tests the dependency chain:
-// Database -> Schema -> DatabaseRole
+func requireRetainedParents(t *testing.T, database, schema string) {
+	t.Helper()
+	require.True(t, sfExists(t, "DATABASES", database), "database should be retained")
+	require.NoError(t, liveRun.Record("retained", "databases", database))
+	require.True(t, sfExistsInDB(t, "SCHEMAS", database, schema), "schema should be retained")
+	require.NoError(t, liveRun.Record("retained", "schemas", schema))
+}
+
 func TestCrossResource_DatabaseSchemaRole(t *testing.T) {
 	dbSFName := uniqueName("XREF_DB")
 	dbName := k8sName(dbSFName)
@@ -46,55 +52,50 @@ func TestCrossResource_DatabaseSchemaRole(t *testing.T) {
 	deleteCR(t, gvrDatabase, dbName)
 	waitForCRDeleted(t, gvrDatabase, dbName)
 
-	require.False(t, sfExists(t, "DATABASES", dbSFName), "database should be dropped")
+	requireRetainedParents(t, dbSFName, schemaSFName)
+	require.False(t, sfExistsInDB(t, "DATABASE ROLES", dbSFName, roleSFName))
 }
 
-// TestCrossResource_FullStack tests a deep dependency chain:
-// Database -> Schema -> Table -> StreamOnTable + Task + Grant
 func TestCrossResource_FullStack(t *testing.T) {
-	// 1. Warehouse (needed for task)
 	whSFName := uniqueName("XREF_FULL_WH")
 	whName := k8sName(whSFName)
 	whCleanup := createCR(t, gvrWarehouse, newWarehouseCR(whName, whSFName, "full stack wh"))
 	defer whCleanup()
 	waitForReady(t, gvrWarehouse, whName)
 
-	// 2. Database
 	dbSFName := uniqueName("XREF_FULL_DB")
 	dbName := k8sName(dbSFName)
 	dbCleanup := createCR(t, gvrDatabase, newDatabaseCR(dbName, dbSFName, "full stack test"))
 	defer dbCleanup()
 	waitForReady(t, gvrDatabase, dbName)
 
-	// 2. Schema
 	schemaSFName := uniqueName("XREF_FULL_SCH")
 	schemaName := k8sName(schemaSFName)
 	schemaCleanup := createCR(t, gvrSchema, newSchemaCR(schemaName, schemaSFName, dbName, "full stack schema"))
 	defer schemaCleanup()
 	waitForReady(t, gvrSchema, schemaName)
 
-	// 3. Table
 	tableSFName := uniqueName("XREF_FULL_TBL")
 	tableName := k8sName(tableSFName)
 	tableCleanup := createCR(t, gvrTable, newTableCR(tableName, tableSFName, dbName, schemaName))
 	defer tableCleanup()
 	waitForReady(t, gvrTable, tableName)
+	tableFQN, ok := getStatusField(t, gvrTable, tableName, "fullyQualifiedName").(string)
+	require.True(t, ok)
+	require.NotEmpty(t, tableFQN)
 
-	// 4. Stream on the table
 	streamSFName := uniqueName("XREF_FULL_STR")
 	streamName := k8sName(streamSFName)
-	streamCleanup := createCR(t, gvrStreamOnTable, newStreamOnTableCR(streamName, streamSFName, dbName, schemaName, tableSFName))
+	streamCleanup := createCR(t, gvrStreamOnTable, newStreamOnTableCR(streamName, streamSFName, dbName, schemaName, tableFQN))
 	defer streamCleanup()
 	waitForReady(t, gvrStreamOnTable, streamName)
 
-	// 5. Task in the same schema (warehouse-backed)
 	taskSFName := uniqueName("XREF_FULL_TSK")
 	taskName := k8sName(taskSFName)
 	taskCleanup := createCR(t, gvrTask, newTaskCR(taskName, taskSFName, dbName, schemaName, whSFName, "SELECT 1"))
 	defer taskCleanup()
 	waitForReady(t, gvrTask, taskName)
 
-	// 6. Account role + grant on the database
 	roleSFName := uniqueName("XREF_FULL_ROLE")
 	roleName := k8sName(roleSFName)
 	roleCleanup := createCR(t, gvrAccountRole, newAccountRoleCR(roleName, roleSFName, "full stack role"))
@@ -123,6 +124,7 @@ func TestCrossResource_FullStack(t *testing.T) {
 	// Delete in reverse dependency order
 	deleteCR(t, gvrGrantPrivilegesToAccountRole, grantName)
 	waitForCRDeleted(t, gvrGrantPrivilegesToAccountRole, grantName)
+	require.False(t, sfGrantExists(t, roleSFName, "USAGE", "DATABASE", dbSFName))
 	deleteCR(t, gvrAccountRole, roleName)
 	waitForCRDeleted(t, gvrAccountRole, roleName)
 	deleteCR(t, gvrTask, taskName)
@@ -138,5 +140,10 @@ func TestCrossResource_FullStack(t *testing.T) {
 	deleteCR(t, gvrWarehouse, whName)
 	waitForCRDeleted(t, gvrWarehouse, whName)
 
-	require.False(t, sfExists(t, "DATABASES", dbSFName), "database should be dropped after full chain delete")
+	requireRetainedParents(t, dbSFName, schemaSFName)
+	require.False(t, sfExistsInSchema(t, "TABLES", dbSFName, schemaSFName, tableSFName))
+	require.False(t, sfExistsInSchema(t, "STREAMS", dbSFName, schemaSFName, streamSFName))
+	require.False(t, sfExistsInSchema(t, "TASKS", dbSFName, schemaSFName, taskSFName))
+	require.False(t, sfExists(t, "ROLES", roleSFName))
+	require.False(t, sfExists(t, "WAREHOUSES", whSFName))
 }
