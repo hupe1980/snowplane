@@ -80,13 +80,10 @@ func TestCrossResource_FullStack(t *testing.T) {
 	tableCleanup := createCR(t, gvrTable, newTableCR(tableName, tableSFName, dbName, schemaName))
 	defer tableCleanup()
 	waitForReady(t, gvrTable, tableName)
-	tableFQN, ok := getStatusField(t, gvrTable, tableName, "fullyQualifiedName").(string)
-	require.True(t, ok)
-	require.NotEmpty(t, tableFQN)
 
 	streamSFName := uniqueName("XREF_FULL_STR")
 	streamName := k8sName(streamSFName)
-	streamCleanup := createCR(t, gvrStreamOnTable, newStreamOnTableCR(streamName, streamSFName, dbName, schemaName, tableFQN))
+	streamCleanup := createCR(t, gvrStreamOnTable, newStreamOnTableCR(streamName, streamSFName, dbName, schemaName, tableSFName))
 	defer streamCleanup()
 	waitForReady(t, gvrStreamOnTable, streamName)
 

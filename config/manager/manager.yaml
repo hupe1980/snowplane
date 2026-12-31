@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: manager
-          image: ghcr.io/hupe1980/snowplane:v0.1.1
+          image: ghcr.io/hupe1980/snowplane:v0.1.2
           env:
             - name: POD_NAMESPACE
               valueFrom:

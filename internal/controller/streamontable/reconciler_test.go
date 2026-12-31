@@ -190,7 +190,7 @@ func TestReconcile_Create(t *testing.T) {
 
 	assert.Equal(t, "MY_STREAM", capturedOpts.Name.Name())
 	assert.Equal(t, snowflake.StreamSourceTable, capturedOpts.SourceType)
-	assert.Equal(t, "MY_TABLE", capturedOpts.SourceName)
+	assert.Equal(t, `"MY_DB"."MY_SCHEMA"."MY_TABLE"`, capturedOpts.SourceName)
 
 	got := &snowplanev1alpha1.StreamOnTable{}
 	require.NoError(t, r.Client.Get(context.Background(), types.NamespacedName{Name: "mys", Namespace: "default"}, got))
@@ -390,13 +390,13 @@ func TestBuildCreateOptions(t *testing.T) {
 	s := newTestStreamOnTable("mys", "default")
 	s.Spec.AppendOnly = testutil.Ptr(true)
 	s.Spec.Comment = testutil.Ptr("test")
-	s.Status.TableName = "MY_TABLE"
+	s.Status.TableName = `My"Table`
 	id := snowflake.NewSchemaObjectIdentifier("MY_DB", "MY_SCHEMA", "MY_STREAM")
 
 	opts := buildCreateOptions(s, id)
 	assert.Equal(t, "MY_STREAM", opts.Name.Name())
 	assert.Equal(t, snowflake.StreamSourceTable, opts.SourceType)
-	assert.Equal(t, "MY_TABLE", opts.SourceName)
+	assert.Equal(t, `"MY_DB"."MY_SCHEMA"."My""Table"`, opts.SourceName)
 	assert.True(t, *opts.AppendOnly)
 	assert.Equal(t, "test", *opts.Comment)
 }
@@ -493,6 +493,12 @@ func TestDetectDrift_NoDrift(t *testing.T) {
 
 	result := detectDrift(s, obs)
 	assert.False(t, result.HasDrift)
+	for _, name := range []string{"MY_DB.MY_SCHEMA.MY_TABLE", `"MY_DB"."MY_SCHEMA"."MY_TABLE"`} {
+		obs.ShowOutput.TableName = name
+		assert.False(t, detectDrift(s, obs).HasDrift)
+	}
+	obs.ShowOutput.TableName = "MY_DB.OTHER.MY_TABLE"
+	assert.True(t, detectDrift(s, obs).HasImmutableViolation)
 }
 
 func TestDetectDrift_WithDrift(t *testing.T) {

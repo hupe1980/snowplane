@@ -188,10 +188,12 @@ func applyObservation(obj *snowplanev1alpha1.StreamOnTable, obs *snowflake.Strea
 }
 
 func buildCreateOptions(obj *snowplanev1alpha1.StreamOnTable, id snowflake.SchemaObjectIdentifier) snowflake.CreateStreamOptions {
+	// Pooled sessions may have no current database or schema.
+	source := snowflake.NewSchemaObjectIdentifier(id.DatabaseName(), id.SchemaName(), obj.Status.TableName)
 	return snowflake.CreateStreamOptions{
 		Name:            id,
 		SourceType:      snowflake.StreamSourceTable,
-		SourceName:      obj.Status.TableName,
+		SourceName:      source.FullyQualifiedName(),
 		AppendOnly:      obj.Spec.AppendOnly,
 		ShowInitialRows: obj.Spec.ShowInitialRows,
 		Comment:         obj.Spec.Comment,
@@ -216,9 +218,16 @@ func detectDrift(obj *snowplanev1alpha1.StreamOnTable, obs *snowflake.StreamObse
 
 	if obs.ShowOutput != nil {
 		d.CompareStringValueFold("NAME", obj.Spec.Name, obs.ShowOutput.Name, true)
-		d.CompareStringValueFold("DATABASE", snowflake.ParseDatabaseNameFromFQN(obj.Status.DatabaseName), obs.ShowOutput.DatabaseName, true)
-		d.CompareStringValueFold("SCHEMA", snowflake.ParseSchemaNameFromFQN(obj.Status.SchemaName), obs.ShowOutput.SchemaName, true)
-		d.CompareStringValueFold("SOURCE", obj.Status.TableName, obs.ShowOutput.TableName, true)
+		db := snowflake.ParseDatabaseNameFromFQN(obj.Status.DatabaseName)
+		schema := snowflake.ParseSchemaNameFromFQN(obj.Status.SchemaName)
+		d.CompareStringValueFold("DATABASE", db, obs.ShowOutput.DatabaseName, true)
+		d.CompareStringValueFold("SCHEMA", schema, obs.ShowOutput.SchemaName, true)
+		table := obj.Status.TableName
+		source := obs.ShowOutput.TableName
+		if source == db+"."+schema+"."+table || source == snowflake.NewSchemaObjectIdentifier(db, schema, table).FullyQualifiedName() {
+			source = table
+		}
+		d.CompareStringValue("SOURCE", table, source, true)
 
 		expectedMode := "DEFAULT"
 		if obj.Spec.AppendOnly != nil && *obj.Spec.AppendOnly {

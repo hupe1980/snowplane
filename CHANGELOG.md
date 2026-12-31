@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.1.2](https://github.com/hupe1980/snowplane/compare/v0.1.1...v0.1.2) · 2026-12-31
+
+- StreamOnTable qualifies its source table with the database and schema so creation works without a session default.
+- Live tests check database adoption, retention and deletion of explicitly managed child resources.
+
 ## [v0.1.1](https://github.com/hupe1980/snowplane/compare/v0.0.13...v0.1.1) · 2026-12-31
 
 Follow the [upgrade guide](site/content/upgrade.md) before applying CRDs. The release includes a digest-pinned Helm chart, manifests, checksums and a per-operation support report.
