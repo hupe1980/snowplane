@@ -69,7 +69,8 @@ func TestStreamlitPreviewAdmission(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, k8sClient.Delete(ctx, saved)) })
 	changed := saved.DeepCopy()
 	changed.Spec.WarehouseName = new("PROD_WH")
-	require.ErrorContains(t, k8sClient.Update(ctx, changed, client.DryRunAll), "streamlit-preview.snowplane")
+	// Patch only the warehouse so a concurrent paused status update cannot mask the denial.
+	require.ErrorContains(t, k8sClient.Patch(ctx, changed, client.MergeFrom(saved), client.DryRunAll), "streamlit-preview.snowplane")
 	for name, change := range map[string]func(*api.Streamlit){
 		"app":       func(a *api.Streamlit) { a.Spec.Name = "LIVE" },
 		"account":   func(a *api.Streamlit) { a.Spec.ProviderRef.Name = "prod" },
