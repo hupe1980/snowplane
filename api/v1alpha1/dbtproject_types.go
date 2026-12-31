@@ -14,7 +14,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.managementPolicies) && has(self.managementPolicies.observeOnly) && self.managementPolicies.observeOnly && (!has(self.managementPolicies.adoptionPolicy) || self.managementPolicies.adoptionPolicy == 'fail-if-exists') && (!has(self.managementPolicies.createOrAlter) || !self.managementPolicies.createOrAlter)",message="DBTProject requires observeOnly without adoption or createOrAlter"
 // +kubebuilder:validation:XValidation:rule="!has(self.deletionPolicy) || self.deletionPolicy == 'Orphan'",message="DBTProject only supports Orphan"
 // +kubebuilder:validation:XValidation:rule="has(self.databaseRef) != has(self.databaseName) && has(self.schemaRef) != has(self.schemaName)",message="choose exactly one name or reference for both database and schema"
-// +kubebuilder:validation:XValidation:rule="!has(self.repositoryRef.namespace)",message="repositoryRef must be local"
+// +kubebuilder:validation:XValidation:rule="!has(self.repositoryRef.__namespace__)",message="repositoryRef must be local"
 // +kubebuilder:validation:XValidation:rule="has(self.databaseRef) == has(oldSelf.databaseRef) && (!has(self.databaseRef) || self.databaseRef == oldSelf.databaseRef) && has(self.databaseName) == has(oldSelf.databaseName) && (!has(self.databaseName) || self.databaseName == oldSelf.databaseName)",message="database is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.schemaRef) == has(oldSelf.schemaRef) && (!has(self.schemaRef) || self.schemaRef == oldSelf.schemaRef) && has(self.schemaName) == has(oldSelf.schemaName) && (!has(self.schemaName) || self.schemaName == oldSelf.schemaName)",message="schema is immutable"
 type DBTProjectSpec struct {

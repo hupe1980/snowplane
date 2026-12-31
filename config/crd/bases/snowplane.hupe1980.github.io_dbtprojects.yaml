@@ -239,7 +239,7 @@ spec:
               rule: has(self.databaseRef) != has(self.databaseName) && has(self.schemaRef)
                 != has(self.schemaName)
             - message: repositoryRef must be local
-              rule: '!has(self.repositoryRef.namespace)'
+              rule: '!has(self.repositoryRef.__namespace__)'
             - message: database is immutable
               rule: has(self.databaseRef) == has(oldSelf.databaseRef) && (!has(self.databaseRef)
                 || self.databaseRef == oldSelf.databaseRef) && has(self.databaseName)
