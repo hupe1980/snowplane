@@ -1,6 +1,6 @@
 # Changelog
 
-## [v0.1.0](https://github.com/hupe1980/snowplane/compare/v0.0.13...v0.1.0) · 2026-12-31
+## [v0.1.1](https://github.com/hupe1980/snowplane/compare/v0.0.13...v0.1.1) · 2026-12-31
 
 Prerelease. Follow the [upgrade guide](site/content/upgrade.md) before applying CRDs. The release includes a digest-pinned Helm chart, manifests, checksums and a per-operation support report. The report does not certify live Snowflake lifecycles.
 
@@ -26,6 +26,7 @@ Prerelease. Follow the [upgrade guide](site/content/upgrade.md) before applying 
 
 ### Fixed
 
+- The install check verifies the image index inside a wrapped OCI archive. This check blocked publication of `v0.1.0`.
 - Role-restricted Snowflake tokens can connect when the session confirms secondary roles are disabled. Use `just test-live-read` to verify a local connection.
 - New warehouses default to `STANDARD` so size and auto-suspend apply even on accounts that default to adaptive compute.
 - Ownership reservations prevent competing claims. Uncertain writes stop for review. Remote cleanup requires a fresh observation.

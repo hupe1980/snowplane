@@ -2,8 +2,8 @@ apiVersion: v2
 name: snowplane
 description: Kubernetes operator for managing Snowflake resources with YAML and GitOps
 type: application
-version: 0.1.0
-appVersion: "v0.1.0"
+version: 0.1.1
+appVersion: "v0.1.1"
 kubeVersion: ">= 1.26.0-0"
 home: https://hupe1980.github.io/snowplane/
 icon: https://hupe1980.github.io/snowplane/mark.svg
